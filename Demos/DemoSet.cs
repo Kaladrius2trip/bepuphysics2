@@ -9,6 +9,7 @@ using Demos.Demos.Tanks;
 using Demos.SpecializedTests;
 using System;
 using System.Collections.Generic;
+using Demos.SpecializedTests;
 
 namespace Demos;
 
@@ -73,6 +74,9 @@ public class DemoSet
         AddOption<CustomVoxelCollidableDemo>();
         AddOption<BlockChainDemo>();
         AddOption<SponsorDemo>();
+        AddOption<ConstraintTestDemo>();
+        AddOption<DifferentialDemo>();
+        AddOption<DifferentialCarDemo>();
     }
 
     public int Count { get { return options.Count; } }

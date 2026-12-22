@@ -2,7 +2,7 @@
 
 namespace Demos.Demos.Cars;
 
-struct WheelHandles
+public struct WheelHandles
 {
     public BodyHandle Wheel;
     public ConstraintHandle SuspensionSpring;

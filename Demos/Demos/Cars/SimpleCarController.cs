@@ -29,8 +29,10 @@ struct SimpleCarController
     public float AckermanSteering;
 
     //Track the previous state to force wakeups if the constraint targets have changed.
-    private float previousTargetSpeed;
-    private float previousTargetForce;
+    private float previousTargetSpeedFWD;
+    private float previousTargetForceFWD;
+    private float previousTargetSpeedBWD;
+    private float previousTargetForceBWD;
 
     public SimpleCarController(SimpleCar car,
         float forwardSpeed, float forwardForce, float zoomMultiplier, float backwardSpeed, float backwardForce, float idleForce, float brakeForce,
@@ -51,8 +53,18 @@ struct SimpleCarController
         AckermanSteering = ackermanSteering;
 
         steeringAngle = 0;
-        previousTargetForce = 0;
-        previousTargetSpeed = 0;
+        previousTargetForceFWD = 0;
+        previousTargetSpeedFWD = 0;
+        previousTargetForceBWD = 0;
+        previousTargetSpeedBWD = 0;
+    }
+
+    [Flags]
+    enum WheelDriveType
+    {
+        FWD = 1 << 0,
+        BWD = 1 << 1,
+        AWD = FWD | BWD,
     }
 
     public void Update(Simulation simulation, float dt, float targetSteeringAngle, float targetSpeedFraction, bool zoom, bool brake)
@@ -61,7 +73,7 @@ struct SimpleCarController
         var maximumChange = SteeringSpeed * dt;
         var steeringAngleChange = MathF.Min(maximumChange, MathF.Max(-maximumChange, steeringAngleDifference));
         var previousSteeringAngle = steeringAngle;
-        
+
         steeringAngle = MathF.Min(MaximumSteeringAngle, MathF.Max(-MaximumSteeringAngle, steeringAngle + steeringAngleChange));
         if (steeringAngle != previousSteeringAngle)
         {
@@ -78,7 +90,7 @@ struct SimpleCarController
                 {
                     rightSteeringAngle = MathF.Atan(WheelBaseLength / (turnRadius - wheelBaseHalfWidth));
                     rightSteeringAngle = steeringAngle + (rightSteeringAngle - steeringAngleAbs) * AckermanSteering;
-                    
+
                     leftSteeringAngle = MathF.Atan(WheelBaseLength / (turnRadius + wheelBaseHalfWidth));
                     leftSteeringAngle = steeringAngle + (leftSteeringAngle - steeringAngleAbs) * AckermanSteering;
                 }
@@ -102,48 +114,81 @@ struct SimpleCarController
             Car.Steer(simulation, Car.FrontLeftWheel, leftSteeringAngle);
             Car.Steer(simulation, Car.FrontRightWheel, rightSteeringAngle);
         }
-        float newTargetSpeed, newTargetForce;
-        bool allWheels;
-        if (brake)
+
+        float newTargetSpeedFWD = 0, newTargetForceFWD = 0;
+        float newTargetSpeedBWD = 0, newTargetForceBWD = 0;
+
+        WheelDriveType driveWheels = WheelDriveType.FWD;
+        WheelDriveType brakeWheels = WheelDriveType.BWD;
+
+        if(driveWheels.HasFlag(WheelDriveType.FWD))
         {
-            newTargetSpeed = 0;
-            newTargetForce = BrakeForce;
-            allWheels = true;
-        }
-        else if (targetSpeedFraction > 0)
-        {
-            newTargetForce = zoom ? ForwardForce * ZoomMultiplier : ForwardForce;
-            newTargetSpeed = targetSpeedFraction * (zoom ? ForwardSpeed * ZoomMultiplier : ForwardSpeed);
-            allWheels = false;
-        }
-        else if (targetSpeedFraction < 0)
-        {
-            newTargetForce = zoom ? BackwardForce * ZoomMultiplier : BackwardForce;
-            newTargetSpeed = targetSpeedFraction * (zoom ? BackwardSpeed * ZoomMultiplier : BackwardSpeed);
-            allWheels = false;
-        }
-        else
-        {
-            newTargetForce = IdleForce;
-            newTargetSpeed = 0;
-            allWheels = true;
-        }
-        if (previousTargetSpeed != newTargetSpeed || previousTargetForce != newTargetForce)
-        {
-            previousTargetSpeed = newTargetSpeed;
-            previousTargetForce = newTargetForce;
-            Car.SetSpeed(simulation, Car.FrontLeftWheel, newTargetSpeed, newTargetForce);
-            Car.SetSpeed(simulation, Car.FrontRightWheel, newTargetSpeed, newTargetForce);
-            if (allWheels)
+            if (targetSpeedFraction > 0)
             {
-                Car.SetSpeed(simulation, Car.BackLeftWheel, newTargetSpeed, newTargetForce);
-                Car.SetSpeed(simulation, Car.BackRightWheel, newTargetSpeed, newTargetForce);
+                newTargetForceFWD = zoom ? ForwardForce * ZoomMultiplier : ForwardForce;
+                newTargetSpeedFWD = targetSpeedFraction * (zoom ? ForwardSpeed * ZoomMultiplier : ForwardSpeed);
+            }
+            else if (targetSpeedFraction < 0)
+            {
+                newTargetForceFWD = zoom ? BackwardForce * ZoomMultiplier : BackwardForce;
+                newTargetSpeedFWD = targetSpeedFraction * (zoom ? BackwardSpeed * ZoomMultiplier : BackwardSpeed);
             }
             else
             {
-                Car.SetSpeed(simulation, Car.BackLeftWheel, 0, 0);
-                Car.SetSpeed(simulation, Car.BackRightWheel, 0, 0);
+                newTargetForceFWD = IdleForce;
+                newTargetSpeedFWD = 0;
             }
+        }
+
+        if(driveWheels.HasFlag(WheelDriveType.BWD))
+        {
+             if (targetSpeedFraction > 0)
+            {
+                newTargetForceBWD = zoom ? ForwardForce * ZoomMultiplier : ForwardForce;
+                newTargetSpeedBWD = targetSpeedFraction * (zoom ? ForwardSpeed * ZoomMultiplier : ForwardSpeed);
+            }
+            else if (targetSpeedFraction < 0)
+            {
+                newTargetForceBWD = zoom ? BackwardForce * ZoomMultiplier : BackwardForce;
+                newTargetSpeedBWD = targetSpeedFraction * (zoom ? BackwardSpeed * ZoomMultiplier : BackwardSpeed);
+            }
+            else
+            {
+                newTargetForceBWD = IdleForce;
+                newTargetSpeedBWD = 0;
+            }
+        }
+
+        if (brake)
+        {
+            if(brakeWheels.HasFlag(WheelDriveType.FWD))
+            {
+                newTargetSpeedFWD = 0;
+                newTargetForceFWD = BrakeForce;
+            }
+            if(brakeWheels.HasFlag(WheelDriveType.BWD))
+            {
+                newTargetSpeedBWD = 0;
+                newTargetForceBWD = BrakeForce;
+            }
+        }
+
+        if (previousTargetSpeedFWD != newTargetSpeedFWD || previousTargetForceFWD != newTargetForceFWD)
+        {
+            previousTargetSpeedFWD = newTargetSpeedFWD;
+            previousTargetForceFWD = newTargetForceFWD;
+
+            Car.SetSpeed(simulation, Car.FrontLeftWheel, newTargetSpeedFWD, newTargetForceFWD);
+            Car.SetSpeed(simulation, Car.FrontRightWheel, newTargetSpeedFWD, newTargetForceFWD);
+        }
+
+        if (previousTargetSpeedBWD != newTargetSpeedBWD || previousTargetForceBWD != newTargetForceBWD)
+        {
+            previousTargetSpeedBWD = newTargetSpeedBWD;
+            previousTargetForceBWD = newTargetForceBWD;
+
+            Car.SetSpeed(simulation, Car.BackLeftWheel, newTargetSpeedBWD, newTargetForceBWD);
+            Car.SetSpeed(simulation, Car.BackRightWheel, newTargetSpeedBWD, newTargetForceBWD);
         }
     }
 }

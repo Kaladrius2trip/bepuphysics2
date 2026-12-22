@@ -147,6 +147,7 @@ namespace DemoTests
             Test<OneBodyLinearMotor>(pool, random, 1);
             Test<AngularAxisGearMotor>(pool, random, 2);
             Test<CenterDistanceLimit>(pool, random, 2);
+            Test<GearConstraint>(pool, random, 2);
 
             pool.Clear();
         }
