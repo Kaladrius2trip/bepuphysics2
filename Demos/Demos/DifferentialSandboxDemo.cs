@@ -178,14 +178,15 @@ public class DifferentialSandboxDemo : Demo
     {
         //Demo.Update takes timesteps of 1/144 of a second.
         var substepDuration = 1f / (144 * Simulation.Solver.SubstepCount);
-        var y = renderer.Surface.Resolution.Y - 170f;
+        var y = renderer.Surface.Resolution.Y - 190f;
         void Line(string line)
         {
             renderer.TextBatcher.Write(text.Clear().Append(line), new Vector2(20, y), 16, Vector3.One, font);
             y += 20;
         }
         Line("Grab a wheel on a stand with the mouse to load one side of its differential.");
-        Line("Tractor: arrow keys to drive, 1/2/3 for open/limited slip/locked, 4/5 to put the left/right rear wheel on ice, C to follow it with the camera.");
+        Line("Tractor: arrow keys to drive, 1/2/3 for open/limited slip/locked, 4/5 to put the left/right rear wheel on ice.");
+        Line(followTractor ? "Camera: locked on the tractor, mouse to look around it, C to fly freely again." : "Camera: free, C to lock it on the tractor.");
         Line("Gears of the tractor: red - driveshaft, yellow - ring gear and cage, green - spider gears, blue/white - left/right half shaft.");
         for (int i = 0; i < stands.Length; ++i)
         {
