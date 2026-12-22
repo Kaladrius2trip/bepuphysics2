@@ -1,10 +1,7 @@
-﻿using BepuPhysics.CollisionDetection;
-using BepuPhysics.CollisionDetection.CollisionTasks;
+﻿using BepuPhysics.CollisionDetection.CollisionTasks;
 using BepuPhysics.Trees;
 using BepuUtilities;
-using BepuUtilities.Collections;
 using BepuUtilities.Memory;
-using System;
 using System.Numerics;
 
 namespace BepuPhysics.Collidables
@@ -14,11 +11,10 @@ namespace BepuPhysics.Collidables
     /// </summary>
     public interface IShape
     {
-        //TODO: Note that these should really be *static* as they do not need any information about an instance, but static abstract interface methods are not yet out of preview.
         /// <summary>
         /// Unique type id for this shape type.
         /// </summary>
-        int TypeId { get; }
+        static abstract int TypeId { get; }
         /// <summary>
         /// Creates a shape batch for this type of shape.
         /// </summary>
@@ -26,9 +22,8 @@ namespace BepuPhysics.Collidables
         /// <param name="initialCapacity">Initial capacity to allocate within the batch.</param>
         /// <param name="shapeBatches">The set of shapes to contain this batch.</param>
         /// <returns>Shape batch for the shape type.</returns>
-        /// <remarks>This is typically used internally to initialize new shape collections in response to shapes being added. It is not likely to be useful outside of the engine.
-        /// Ideally, this would be implemented as a static abstract, but those aren't available yet.</remarks>
-        ShapeBatch CreateShapeBatch(BufferPool pool, int initialCapacity, Shapes shapeBatches);
+        /// <remarks>This is typically used internally to initialize new shape collections in response to shapes being added. It is not likely to be useful outside of the engine.</remarks>
+        static abstract ShapeBatch CreateShapeBatch(BufferPool pool, int initialCapacity, Shapes shapeBatches);
     }
 
     //Note that the following bounds functions require only an orientation because the effect of the position on the bounding box is the same for all shapes.
@@ -87,7 +82,7 @@ namespace BepuPhysics.Collidables
     /// <summary>
     /// Defines a compound shape type that has children of potentially different types.
     /// </summary>
-    public interface ICompoundShape : IShape, IBoundsQueryableCompound
+    public interface ICompoundShape : IDisposableShape, IBoundsQueryableCompound
     {
         //Note that compound shapes have no wide GetBounds function. Compounds, by virtue of containing shapes of different types, cannot be usefully vectorized over.
         //Instead, their children are added to other computation batches.
@@ -109,9 +104,6 @@ namespace BepuPhysics.Collidables
         /// <param name="bodyIndex">Index of the body in the active body set; used to accumulate child bounds results.</param>
         void AddChildBoundsToBatcher(ref BoundingBoxBatcher batcher, in RigidPose pose, in BodyVelocity velocity, int bodyIndex);
 
-        //Compound shapes may require indirections into other shape batches. This isn't wonderfully fast, but this scalar path is designed more for convenience than performance anyway.
-        //For performance, a batched and vectorized codepath should be used.
-
         /// <summary>
         /// Tests a ray against the shape.
         /// </summary>
@@ -119,8 +111,9 @@ namespace BepuPhysics.Collidables
         /// <param name="ray">Ray to test against the shape.</param>
         /// <param name="maximumT">Maximum distance along the ray, in units of the ray direction's length, that the ray will test.</param>
         /// <param name="shapeBatches">Shape batches to look up child shapes in if necessary.</param>
+        /// <param name="pool">Buffer pool used for any temporary allocations required by the test.</param>
         /// <param name="hitHandler">Callbacks called when the ray interacts with a test candidate.</param>
-        void RayTest<TRayHitHandler>(in RigidPose pose, in RayData ray, ref float maximumT, Shapes shapeBatches, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
+        void RayTest<TRayHitHandler>(in RigidPose pose, in RayData ray, ref float maximumT, Shapes shapeBatches, BufferPool pool, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
 
         /// <summary>
         /// Tests multiple rays against the shape.
@@ -129,7 +122,8 @@ namespace BepuPhysics.Collidables
         /// <param name="rays">Rays to test against the shape.</param>
         /// <param name="shapeBatches">Shape batches to look up child shapes in if necessary.</param>
         /// <param name="hitHandler">Callbacks called when the ray interacts with a test candidate.</param>
-        void RayTest<TRayHitHandler>(in RigidPose pose, ref RaySource rays, Shapes shapeBatches, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
+        /// <param name="pool">Buffer pool used for any temporary allocations required by the test.</param>
+        void RayTest<TRayHitHandler>(in RigidPose pose, ref RaySource rays, Shapes shapeBatches, BufferPool pool, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
         /// <summary>
         /// Gets the number of children in the compound shape.
         /// </summary>
@@ -140,11 +134,6 @@ namespace BepuPhysics.Collidables
         /// <param name="compoundChildIndex">Index of the child to look up.</param>
         /// <returns>Reference to the requested compound child.</returns>
         ref CompoundChild GetChild(int compoundChildIndex);
-        /// <summary>
-        /// Returns all resources used by the shape instance to the given pool.
-        /// </summary>
-        /// <param name="pool">Pool to return shape resources to.</param>
-        void Dispose(BufferPool pool);
     }
 
     /// <summary>
@@ -152,7 +141,7 @@ namespace BepuPhysics.Collidables
     /// </summary>
     /// <typeparam name="TChildShape">Type of the child shapes.</typeparam>
     /// <typeparam name="TChildShapeWide">Type of the child shapes, formatted in AOSOA layout.</typeparam>
-    public interface IHomogeneousCompoundShape<TChildShape, TChildShapeWide> : IShape, IBoundsQueryableCompound
+    public interface IHomogeneousCompoundShape<TChildShape, TChildShapeWide> : IDisposableShape, IBoundsQueryableCompound
         where TChildShape : unmanaged, IConvexShape
         where TChildShapeWide : unmanaged, IShapeWide<TChildShape>
     {
@@ -170,16 +159,18 @@ namespace BepuPhysics.Collidables
         /// <param name="pose">Pose of the shape during the ray test.</param>
         /// <param name="ray">Ray to test against the shape.</param>
         /// <param name="maximumT">Maximum distance along the ray, in units of the ray direction's length, that the ray will test.</param>
+        /// <param name="pool">Buffer pool used for any temporary allocations required by the test.</param>
         /// <param name="hitHandler">Callbacks called when the ray interacts with a test candidate.</param>
-        void RayTest<TRayHitHandler>(in RigidPose pose, in RayData ray, ref float maximumT, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
+        void RayTest<TRayHitHandler>(in RigidPose pose, in RayData ray, ref float maximumT, BufferPool pool, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
 
         /// <summary>
         /// Tests multiple rays against the shape.
         /// </summary>
         /// <param name="pose">Pose of the shape during the ray test.</param>
         /// <param name="rays">Rays to test against the shape.</param>
+        /// <param name="pool">Buffer pool used for any temporary allocations required by the test.</param>
         /// <param name="hitHandler">Callbacks called when the ray interacts with a test candidate.</param>
-        void RayTest<TRayHitHandler>(in RigidPose pose, ref RaySource rays, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
+        void RayTest<TRayHitHandler>(in RigidPose pose, ref RaySource rays, BufferPool pool, ref TRayHitHandler hitHandler) where TRayHitHandler : struct, IShapeRayHitHandler;
         /// <summary>
         /// Gets the number of children in the compound shape.
         /// </summary>
@@ -204,11 +195,6 @@ namespace BepuPhysics.Collidables
         /// <param name="childIndex">Index of the child in the compound parent.</param>
         /// <param name="childData">Reference to an AOSOA slot.</param>
         void GetLocalChild(int childIndex, ref TChildShapeWide childData);
-        /// <summary>
-        /// Returns all resources used by the shape instance to the given pool.
-        /// </summary>
-        /// <param name="pool">Pool to return shape resources to.</param>
-        void Dispose(BufferPool pool);
     }
 
     /// <summary>
@@ -263,7 +249,7 @@ namespace BepuPhysics.Collidables
         /// <summary>
         /// Gets the lower bound on the number of rays to execute in a wide fashion. Ray bundles with fewer rays will fall back to the single ray code path.
         /// </summary>
-        int MinimumWideRayCount { get; }
+        static abstract int MinimumWideRayCount { get; }
 
         /// <summary>
         /// Tests a ray against the shape.

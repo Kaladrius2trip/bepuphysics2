@@ -2,9 +2,7 @@
 using BepuUtilities.Memory;
 using System;
 using System.Diagnostics;
-using System.Numerics;
 using System.Runtime.CompilerServices;
-using BepuPhysics.Constraints;
 using BepuPhysics.Collidables;
 using BepuUtilities.Collections;
 using BepuPhysics.CollisionDetection;
@@ -44,6 +42,15 @@ namespace BepuPhysics
         {
             return !body.Kinematic;
         }
+    }
+
+    /// <summary>
+    /// Awakening filter that prevents any bodies from being awoken by the static's state change.
+    /// </summary>
+    public struct StaticsShouldntAwakenBodies : IStaticChangeAwakeningFilter
+    {
+        public bool AllowAwakening => false;
+        public bool ShouldAwaken(BodyReference body) => false;
     }
 
     /// <summary>
@@ -152,7 +159,7 @@ namespace BepuPhysics
             }
         }
 
-        public unsafe Statics(BufferPool pool, Shapes shapes, Bodies bodies, BroadPhase broadPhase, int initialCapacity = 4096)
+        public Statics(BufferPool pool, Shapes shapes, Bodies bodies, BroadPhase broadPhase, int initialCapacity = 4096)
         {
             this.pool = pool;
             InternalResize(Math.Max(1, initialCapacity));
@@ -244,7 +251,7 @@ namespace BepuPhysics
             if (filter.AllowAwakening)
             {
                 var collector = new SleepingBodyCollector<TFilter>(bodies, broadPhase, pool, ref filter);
-                broadPhase.StaticTree.GetOverlaps(bounds, ref collector);
+                broadPhase.StaticTree.GetOverlaps(bounds, pool, ref collector);
                 awakener.AwakenSets(ref collector.SleepingSets);
                 //Just in case the filter did some internal mutation, preserve the changes.
                 filter = collector.Filter;
@@ -421,6 +428,29 @@ namespace BepuPhysics
         }
 
         /// <summary>
+        /// Adds a new static body to the simulation. No attempt is made to awaken sleeping bodies near the static.
+        /// </summary>
+        /// <param name="description">Description of the static to add.</param>
+        /// <returns>Handle of the new static.</returns>
+        /// <remarks>
+        /// For most use cases, defaulting to the <see cref="Add"/> function is recommended;
+        /// it can help avoid surprising behavior by waking up sleeping bodies near the new static.
+        /// The query does, however, carry a nonzero cost.
+        /// <para>
+        /// If many statics are being added at once, particularly if the new statics overlap with a lot of existing statics,
+        /// and there's no need to awaken sleeping bodies, this function can be used to avoid the cost of the query.
+        /// </para>
+        /// <para>
+        /// Other custom filters can be used to control which bodies are awoken; see <see cref="Add{TAwakeningFilter}(in StaticDescription, ref TAwakeningFilter)"/> and the <see cref="IStaticChangeAwakeningFilter"/> interface.
+        /// </para>
+        /// </remarks>
+        public StaticHandle AddWithoutAwakeningBodies(in StaticDescription description)
+        {
+            var filter = default(StaticsShouldntAwakenBodies);
+            return Add(description, ref filter);
+        }
+
+        /// <summary>
         /// Changes the shape of a static and updates its bounds in the broad phase. All sleeping bodies with bounding boxes overlapping the old or new static collidable and pass the given filter are forced active.
         /// </summary>
         /// <param name="handle">Handle of the static to change the shape of.</param>
@@ -458,7 +488,7 @@ namespace BepuPhysics
         /// <param name="description">Description to apply to the static.</param>
         /// <param name="filter">Filter to apply to sleeping bodies near the static to see if they should be awoken.</param>
         /// <typeparam name="TAwakeningFilter">Type of the filter to apply to sleeping bodies.</typeparam>
-        public unsafe void ApplyDescription<TAwakeningFilter>(StaticHandle handle, in StaticDescription description, ref TAwakeningFilter filter) where TAwakeningFilter : struct, IStaticChangeAwakeningFilter
+        public void ApplyDescription<TAwakeningFilter>(StaticHandle handle, in StaticDescription description, ref TAwakeningFilter filter) where TAwakeningFilter : struct, IStaticChangeAwakeningFilter
         {
             ValidateExistingHandle(handle);
             var index = HandleToIndex[handle.Value];
@@ -477,7 +507,7 @@ namespace BepuPhysics
         /// </summary>
         /// <param name="handle">Handle of the static to apply the description to.</param>
         /// <param name="description">Description to apply to the static.</param>
-        public unsafe void ApplyDescription(StaticHandle handle, in StaticDescription description)
+        public void ApplyDescription(StaticHandle handle, in StaticDescription description)
         {
             var defaultFilter = default(StaticsShouldntAwakenKinematics);
             ApplyDescription(handle, description, ref defaultFilter);

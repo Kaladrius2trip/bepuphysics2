@@ -1,11 +1,8 @@
 ﻿using BepuUtilities.Memory;
-using System;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using BepuPhysics.Constraints;
-using BepuPhysics.Collidables;
-using BepuPhysics.CollisionDetection;
 using BepuUtilities;
 using static BepuUtilities.GatherScatter;
 using System.Runtime.Intrinsics.X86;
@@ -111,7 +108,7 @@ namespace BepuPhysics
         public const int KinematicFlagIndex = 30;
         public const int KinematicMask = 1 << KinematicFlagIndex;
         /// <summary>
-        /// Constraint body references greater than a given unsigned value are either kinematic (1<<30 set) or correspond to an empty lane (1<<31 set).
+        /// Constraint body references greater than a given unsigned value are either kinematic (bit 30 set) or correspond to an empty lane (bit 31 set).
         /// </summary>
         public const uint DynamicLimit = KinematicMask;
         public const uint BodyReferenceMetadataMask = (1u << DoesntExistFlagIndex) | KinematicMask;

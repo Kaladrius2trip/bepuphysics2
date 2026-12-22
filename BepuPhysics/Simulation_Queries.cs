@@ -3,10 +3,8 @@ using BepuPhysics.CollisionDetection;
 using BepuPhysics.Trees;
 using BepuUtilities.Memory;
 using System;
-using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Text;
 
 namespace BepuPhysics
 {
@@ -15,7 +13,8 @@ namespace BepuPhysics
         /// <summary>
         /// Checks whether the child of a collidable should be tested against a ray. Only called by shape types that can have more than one child.
         /// </summary>
-        /// <param name="childIndex">Index of the candidate in the parent collidable.</param>
+        /// <param name="childIndex">Index of the candidate in the parent collidable.
+        /// <para>For compounds, this is the index of the child in the child array. For meshes, this is the triangle index. For convex shapes or other types that don't have multiple children, this is always zero.</para></param>
         /// <returns>True if the child should be tested by the ray, false otherwise.</returns>
         bool AllowTest(int childIndex);
         /// <summary>
@@ -25,7 +24,8 @@ namespace BepuPhysics
         /// <param name="maximumT">Maximum distance along the ray that the traversal is allowed to go in units of ray direction length. Can be set to limit future tests.</param>
         /// <param name="t">Distance along the ray to the impact in units of ray direction length. In other words, hitLocation = ray.Origin + ray.Direction * t.</param>
         /// <param name="normal">Surface normal at the hit location.</param>
-        /// <param name="childIndex">Index of the hit child. For convex shapes or other types that don't have multiple children, this is always zero.</param>
+        /// <param name="childIndex">Index of the hit child. 
+        /// <para>For compounds, this is the index of the child in the child array. For meshes, this is the triangle index. For convex shapes or other types that don't have multiple children, this is always zero.</para></param>
         void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal, int childIndex);
     }
 
@@ -44,7 +44,8 @@ namespace BepuPhysics
         /// Checks whether the child of a collidable should be tested against a ray. Only called by shape types that can have more than one child.
         /// </summary>
         /// <param name="collidable">Parent of the candidate.</param>
-        /// <param name="childIndex">Index of the candidate in the parent collidable.</param>
+        /// <param name="childIndex">Index of the candidate child in its parent collidable.
+        /// <para>For compounds, this is the index of the child in the child array. For meshes, this is the triangle index. For convex shapes or other types that don't have multiple children, this is always zero.</para></param>
         /// <returns>True if the child should be tested by the ray, false otherwise.</returns>
         bool AllowTest(CollidableReference collidable, int childIndex);
         /// <summary>
@@ -55,7 +56,8 @@ namespace BepuPhysics
         /// <param name="t">Distance along the ray to the impact in units of ray direction length. In other words, hitLocation = ray.Origin + ray.Direction * t.</param>
         /// <param name="normal">Surface normal at the hit location.</param>
         /// <param name="collidable">Collidable hit by the ray.</param>
-        /// <param name="childIndex">Index of the hit child. For convex shapes or other types that don't have multiple children, this is always zero.</param>
+        /// <param name="childIndex">Index of the hit child in its parent collidable.
+        /// <para>For compounds, this is the index of the child in the child array. For meshes, this is the triangle index. For convex shapes or other types that don't have multiple children, this is always zero.</para></param>
         void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal, CollidableReference collidable, int childIndex);
     }
 
@@ -74,9 +76,10 @@ namespace BepuPhysics
         /// Checks whether to run a detailed sweep test against a target collidable's child.
         /// </summary>
         /// <param name="collidable">Collidable to check.</param>
-        /// <param name="child">Index of the child in the collidable to check.</param>
+        /// <param name="childIndex">Index of the child in the collidable to check.
+        /// <para>For compounds, this is the index of the child in the child array. For meshes, this is the triangle index. For convex shapes or other types that don't have multiple children, this is always zero.</para></param>
         /// <returns>True if the sweep test should be attempted, false otherwise.</returns>
-        bool AllowTest(CollidableReference collidable, int child);
+        bool AllowTest(CollidableReference collidable, int childIndex);
         /// <summary>
         /// Called when a sweep test detects a hit with nonzero T value.
         /// </summary>
@@ -140,13 +143,13 @@ namespace BepuPhysics
             public ShapeRayHitHandler<TRayHitHandler> ShapeHitHandler;
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public unsafe void RayTest(CollidableReference collidable, RayData* rayData, float* maximumT)
+            public unsafe void RayTest(CollidableReference collidable, RayData* rayData, float* maximumT, BufferPool pool)
             {
                 if (ShapeHitHandler.HitHandler.AllowTest(collidable))
                 {
                     ShapeHitHandler.Collidable = collidable;
                     Simulation.GetPoseAndShape(collidable, out var pose, out var shape);
-                    Simulation.Shapes[shape.Type].RayTest(shape.Index, *pose, *rayData, ref *maximumT, ref ShapeHitHandler);
+                    Simulation.Shapes[shape.Type].RayTest(shape.Index, *pose, *rayData, ref *maximumT, pool, ref ShapeHitHandler);
                 }
             }
         }
@@ -158,15 +161,16 @@ namespace BepuPhysics
         /// <param name="origin">Origin of the ray to cast.</param>
         /// <param name="direction">Direction of the ray to cast.</param>
         /// <param name="maximumT">Maximum length of the ray traversal in units of the direction's length.</param>
+        /// <param name="pool">Pool used for temporary allocations required by the test, if any.</param>
         /// <param name="hitHandler">callbacks to execute on ray-object intersections.</param>
         /// <param name="id">User specified id of the ray.</param>
-        public unsafe void RayCast<THitHandler>(Vector3 origin, Vector3 direction, float maximumT, ref THitHandler hitHandler, int id = 0) where THitHandler : IRayHitHandler
+        public void RayCast<THitHandler>(Vector3 origin, Vector3 direction, float maximumT, BufferPool pool, ref THitHandler hitHandler, int id = 0) where THitHandler : IRayHitHandler
         {
             RayHitDispatcher<THitHandler> dispatcher;
             dispatcher.ShapeHitHandler.HitHandler = hitHandler;
             dispatcher.ShapeHitHandler.Collidable = default;
             dispatcher.Simulation = this;
-            BroadPhase.RayCast(origin, direction, maximumT, ref dispatcher, id);
+            BroadPhase.RayCast(origin, direction, maximumT, pool, ref dispatcher, id);
             //The hit handler was copied to pass it into the child processing; since the user may (and probably does) rely on mutations, copy it back to the original reference.
             hitHandler = dispatcher.ShapeHitHandler.HitHandler;
         }
@@ -193,7 +197,7 @@ namespace BepuPhysics
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public unsafe void Test(CollidableReference reference, ref float maximumT)
+            public void Test(CollidableReference reference, ref float maximumT)
             {
                 if (HitHandler.AllowTest(reference))
                 {
@@ -277,14 +281,14 @@ namespace BepuPhysics
             dispatcher.Velocity = velocity;
             //Note that the shape was passed by copy, and that all shape types are required to be blittable. No GC hole.
             dispatcher.ShapeData = &shape;
-            dispatcher.ShapeType = shape.TypeId;
+            dispatcher.ShapeType = TShape.TypeId;
             dispatcher.Simulation = this;
             dispatcher.Pool = pool;
             dispatcher.CollidableBeingTested = default;
             dispatcher.MinimumProgression = minimumProgression;
             dispatcher.ConvergenceThreshold = convergenceThreshold;
             dispatcher.MaximumIterationCount = maximumIterationCount;
-            BroadPhase.Sweep(min, max, direction, maximumT, ref dispatcher);
+            BroadPhase.Sweep(min, max, direction, maximumT, pool, ref dispatcher);
             //The hit handler was copied to pass it into the child processing; since the user may (and probably does) rely on mutations, copy it back to the original reference.
             hitHandler = dispatcher.HitHandler;
         }
@@ -301,7 +305,7 @@ namespace BepuPhysics
         /// <param name="pool">Pool to allocate any temporary resources in during execution.</param>
         /// <param name="hitHandler">Callbacks executed when a sweep impacts an object in the scene.</param>
         /// <remarks>Simulation objects are treated as stationary during the sweep.</remarks>
-        public unsafe void Sweep<TShape, TSweepHitHandler>(in TShape shape, in RigidPose pose, in BodyVelocity velocity, float maximumT, BufferPool pool, ref TSweepHitHandler hitHandler)
+        public void Sweep<TShape, TSweepHitHandler>(in TShape shape, in RigidPose pose, in BodyVelocity velocity, float maximumT, BufferPool pool, ref TSweepHitHandler hitHandler)
             where TShape : unmanaged, IConvexShape where TSweepHitHandler : ISweepHitHandler
         {
             //Estimate some reasonable termination conditions for iterative sweeps based on the input shape size.

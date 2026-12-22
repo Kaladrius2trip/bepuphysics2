@@ -3,17 +3,13 @@ using BepuUtilities.Collections;
 using BepuUtilities.Memory;
 using BepuPhysics.Constraints;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Runtime.Intrinsics.X86;
 using System.Numerics;
 using System.Runtime.Intrinsics;
-using static BepuPhysics.Solver;
-using BepuPhysics.CollisionDetection;
 
 namespace BepuPhysics
 {
@@ -115,7 +111,7 @@ namespace BepuPhysics
     /// Handles integration-aware substepped solving.
     /// </summary>
     /// <typeparam name="TIntegrationCallbacks">Type of integration callbacks being used during the substepped solve.</typeparam>
-    public class Solver<TIntegrationCallbacks> : Solver where TIntegrationCallbacks : struct, IPoseIntegratorCallbacks
+    public unsafe class Solver<TIntegrationCallbacks> : Solver where TIntegrationCallbacks : struct, IPoseIntegratorCallbacks
     {
         /*
         There are two significant sources of complexity here:
@@ -298,7 +294,7 @@ namespace BepuPhysics
             }
         }
 
-        unsafe void ExecuteWorkerStage<TStageFunction>(ref TStageFunction stageFunction, int workerIndex, int workerStart, int availableBlocksStartIndex, ref Buffer<int> claims, int previousSyncIndex, int syncIndex, ref int completedWorkBlocks) where TStageFunction : IStageFunction
+        void ExecuteWorkerStage<TStageFunction>(ref TStageFunction stageFunction, int workerIndex, int workerStart, int availableBlocksStartIndex, ref Buffer<int> claims, int previousSyncIndex, int syncIndex, ref int completedWorkBlocks) where TStageFunction : IStageFunction
         {
             if (workerStart == -1)
             {
@@ -684,7 +680,7 @@ namespace BepuPhysics
             return default;
         }
 
-        protected unsafe void BuildWorkBlocks<TTypeBatchFilter>(
+        protected void BuildWorkBlocks<TTypeBatchFilter>(
             BufferPool pool, int minimumBlockSizeInBundles, int maximumBlockSizeInBundles, int targetBlocksPerBatch, ref TTypeBatchFilter typeBatchFilter,
             out QuickList<WorkBlock> workBlocks, out Buffer<int> batchBoundaries) where TTypeBatchFilter : ITypeBatchSolveFilter
         {
@@ -951,7 +947,8 @@ namespace BepuPhysics
 
         struct IsFallbackBatch { }
         struct IsNotFallbackBatch { }
-        unsafe bool ComputeIntegrationResponsibilitiesForConstraintRegion<TFallbackness>(int batchIndex, int typeBatchIndex, int constraintStart, int exclusiveConstraintEnd) where TFallbackness : unmanaged
+
+        bool ComputeIntegrationResponsibilitiesForConstraintRegion<TFallbackness>(int batchIndex, int typeBatchIndex, int constraintStart, int exclusiveConstraintEnd) where TFallbackness : unmanaged
         {
             ref var firstObservedForBatch = ref bodiesFirstObservedInBatches[batchIndex];
             ref var integrationFlagsForTypeBatch = ref integrationFlags[batchIndex][typeBatchIndex];
@@ -1072,7 +1069,7 @@ namespace BepuPhysics
         Action<int> constraintIntegrationResponsibilitiesWorker;
         IndexSet mergedConstrainedBodyHandles;
 
-        public override unsafe IndexSet PrepareConstraintIntegrationResponsibilities(IThreadDispatcher threadDispatcher = null)
+        public override IndexSet PrepareConstraintIntegrationResponsibilities(IThreadDispatcher threadDispatcher = null)
         {
             if (ActiveSet.Batches.Count > 0)
             {
@@ -1133,7 +1130,8 @@ namespace BepuPhysics
                 pool.Take((bodies.HandlePool.HighestPossiblyClaimedId + 64) / 64, out mergedConstrainedBodyHandles.Flags);
                 var copyLength = Math.Min(mergedConstrainedBodyHandles.Flags.Length, batchReferencedHandles[0].Flags.Length);
                 batchReferencedHandles[0].Flags.CopyTo(0, mergedConstrainedBodyHandles.Flags, 0, copyLength);
-                batchReferencedHandles[0].Flags.Clear(copyLength, batchReferencedHandles[0].Flags.Length - copyLength);
+                mergedConstrainedBodyHandles.Flags.Clear(copyLength, mergedConstrainedBodyHandles.Flags.Length - copyLength);
+
 
                 //Yup, we're just leaving the first slot unallocated to avoid having to offset indices all over the place. Slight wonk, but not a big deal.
                 bodiesFirstObservedInBatches[0] = default;
@@ -1155,52 +1153,59 @@ namespace BepuPhysics
                     ref var firstObservedInBatch = ref bodiesFirstObservedInBatches[batchIndex];
                     var flagBundleCount = Math.Min(mergedConstrainedBodyHandles.Flags.Length, batchHandles.Flags.Length);
 
-                    if (Avx2.IsSupported)
+                    var scalarLoopStartIndex = 0;
+                    ulong horizontalMerge = 0;
+                    if (Vector512.IsHardwareAccelerated)
                     {
-                        var avxBundleCount = flagBundleCount / 4;
-                        var horizontalAvxMerge = Vector256<ulong>.Zero;
-                        for (int avxBundleIndex = 0; avxBundleIndex < avxBundleCount; ++avxBundleIndex)
+                        var bundleCount512 = flagBundleCount / 8;
+                        var horizontal512Merge = Vector512<ulong>.Zero;
+                        for (int bundleIndex256 = 0; bundleIndex256 < bundleCount512; ++bundleIndex256)
                         {
                             //These will *almost* always be aligned, but guaranteeing it is not worth the complexity.
-                            var mergeBundle = Avx2.LoadVector256((ulong*)((Vector256<ulong>*)mergedConstrainedBodyHandles.Flags.Memory + avxBundleIndex));
-                            var batchBundle = Avx2.LoadVector256((ulong*)((Vector256<ulong>*)batchHandles.Flags.Memory + avxBundleIndex));
-                            Avx.Store((ulong*)((Vector256<ulong>*)mergedConstrainedBodyHandles.Flags.Memory + avxBundleIndex), Avx2.Or(mergeBundle, batchBundle));
+                            var mergeBundle = Vector512.Load((ulong*)((Vector512<ulong>*)mergedConstrainedBodyHandles.Flags.Memory + bundleIndex256));
+                            var batchBundle = Vector512.Load((ulong*)((Vector512<ulong>*)batchHandles.Flags.Memory + bundleIndex256));
+                            Vector512.BitwiseOr(mergeBundle, batchBundle).Store((ulong*)((Vector512<ulong>*)mergedConstrainedBodyHandles.Flags.Memory + bundleIndex256));
                             //If this batch contains a body, and the merged set does not, then it's the first batch that sees a body and it will have integration responsibility.
-                            var firstObservedBundle = Avx2.AndNot(mergeBundle, batchBundle);
-                            horizontalAvxMerge = Avx2.Or(firstObservedBundle, horizontalAvxMerge);
-                            Avx.Store((ulong*)((Vector256<ulong>*)firstObservedInBatch.Flags.Memory + avxBundleIndex), firstObservedBundle);
+                            var firstObservedBundle = Vector512.AndNot(batchBundle, mergeBundle);
+                            horizontal512Merge = Vector512.BitwiseOr(firstObservedBundle, horizontal512Merge);
+                            firstObservedBundle.Store((ulong*)((Vector512<ulong>*)firstObservedInBatch.Flags.Memory + bundleIndex256));
                         }
-                        var notEqual = Avx2.Xor(Avx2.CompareEqual(horizontalAvxMerge, Vector256<ulong>.Zero), Vector256<ulong>.AllBitsSet);
-                        ulong horizontalMerge = (ulong)Avx2.MoveMask(notEqual.AsDouble());
+                        var notEqual = Vector512.Xor(Vector512.Equals(horizontal512Merge, Vector512<ulong>.Zero), Vector512<ulong>.AllBitsSet);
+                        horizontalMerge = Vector512.ExtractMostSignificantBits(notEqual);
 
-                        //Cleanup loop.
-                        for (int flagBundleIndex = avxBundleCount * 4; flagBundleIndex < flagBundleCount; ++flagBundleIndex)
-                        {
-                            var mergeBundle = mergedConstrainedBodyHandles.Flags[flagBundleIndex];
-                            var batchBundle = batchHandles.Flags[flagBundleIndex];
-                            mergedConstrainedBodyHandles.Flags[flagBundleIndex] = mergeBundle | batchBundle;
-                            //If this batch contains a body, and the merged set does not, then it's the first batch that sees a body and it will have integration responsibility.
-                            var firstObservedBundle = ~mergeBundle & batchBundle;
-                            horizontalMerge |= firstObservedBundle;
-                            firstObservedInBatch.Flags[flagBundleIndex] = firstObservedBundle;
-                        }
-                        batchHasAnyIntegrationResponsibilities[batchIndex] = horizontalMerge != 0;
+                        scalarLoopStartIndex = bundleCount512 * 8;
                     }
-                    else
+                    else if (Vector256.IsHardwareAccelerated)
                     {
-                        ulong horizontalMerge = 0;
-                        for (int flagBundleIndex = 0; flagBundleIndex < flagBundleCount; ++flagBundleIndex)
+                        var bundleCount256 = flagBundleCount / 4;
+                        var horizontal256Merge = Vector256<ulong>.Zero;
+                        for (int bundleIndex256 = 0; bundleIndex256 < bundleCount256; ++bundleIndex256)
                         {
-                            var mergeBundle = mergedConstrainedBodyHandles.Flags[flagBundleIndex];
-                            var batchBundle = batchHandles.Flags[flagBundleIndex];
-                            mergedConstrainedBodyHandles.Flags[flagBundleIndex] = mergeBundle | batchBundle;
+                            //These will *almost* always be aligned, but guaranteeing it is not worth the complexity.
+                            var mergeBundle = Vector256.Load((ulong*)((Vector256<ulong>*)mergedConstrainedBodyHandles.Flags.Memory + bundleIndex256));
+                            var batchBundle = Vector256.Load((ulong*)((Vector256<ulong>*)batchHandles.Flags.Memory + bundleIndex256));
+                            Vector256.BitwiseOr(mergeBundle, batchBundle).Store((ulong*)((Vector256<ulong>*)mergedConstrainedBodyHandles.Flags.Memory + bundleIndex256));
                             //If this batch contains a body, and the merged set does not, then it's the first batch that sees a body and it will have integration responsibility.
-                            var firstObservedBundle = ~mergeBundle & batchBundle;
-                            horizontalMerge |= firstObservedBundle;
-                            firstObservedInBatch.Flags[flagBundleIndex] = firstObservedBundle;
+                            var firstObservedBundle = Vector256.AndNot(batchBundle, mergeBundle);
+                            horizontal256Merge = Vector256.BitwiseOr(firstObservedBundle, horizontal256Merge);
+                            firstObservedBundle.Store((ulong*)((Vector256<ulong>*)firstObservedInBatch.Flags.Memory + bundleIndex256));
                         }
-                        batchHasAnyIntegrationResponsibilities[batchIndex] = horizontalMerge != 0;
+                        var notEqual = Vector256.Xor(Vector256.Equals(horizontal256Merge, Vector256<ulong>.Zero), Vector256<ulong>.AllBitsSet);
+                        horizontalMerge = Vector256.ExtractMostSignificantBits(notEqual);
+
+                        scalarLoopStartIndex = bundleCount256 * 4;
                     }
+                    for (int flagBundleIndex = scalarLoopStartIndex; flagBundleIndex < flagBundleCount; ++flagBundleIndex)
+                    {
+                        var mergeBundle = mergedConstrainedBodyHandles.Flags[flagBundleIndex];
+                        var batchBundle = batchHandles.Flags[flagBundleIndex];
+                        mergedConstrainedBodyHandles.Flags[flagBundleIndex] = mergeBundle | batchBundle;
+                        //If this batch contains a body, and the merged set does not, then it's the first batch that sees a body and it will have integration responsibility.
+                        var firstObservedBundle = ~mergeBundle & batchBundle;
+                        horizontalMerge |= firstObservedBundle;
+                        firstObservedInBatch.Flags[flagBundleIndex] = firstObservedBundle;
+                    }
+                    batchHasAnyIntegrationResponsibilities[batchIndex] = horizontalMerge != 0;
                 }
 
                 //var start = Stopwatch.GetTimestamp();

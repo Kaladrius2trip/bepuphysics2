@@ -3,7 +3,6 @@ using BepuUtilities.Collections;
 using BepuUtilities.Memory;
 using System;
 using System.Diagnostics;
-using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
@@ -78,7 +77,6 @@ namespace BepuPhysics.Trees
             var toReturn = Memory + memoryAllocated;
             memoryAllocated = newSize;
             return toReturn;
-
         }
         public static unsafe void CreateBinnedResources(BufferPool bufferPool, int maximumSubtreeCount, out Buffer<byte> buffer, out BinnedResources resources)
         {

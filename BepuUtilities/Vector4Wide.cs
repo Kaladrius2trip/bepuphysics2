@@ -1,5 +1,4 @@
-﻿using System;
-using System.Numerics;
+﻿using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace BepuUtilities
@@ -162,7 +161,7 @@ namespace BepuUtilities
             result.X = Vector.Abs(vector.X);
             result.Y = Vector.Abs(vector.Y);
             result.Z = Vector.Abs(vector.Z);
-            result.W = Vector.Abs(vector.Z);
+            result.W = Vector.Abs(vector.W);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -180,7 +179,7 @@ namespace BepuUtilities
             v.X = -v.X;
             v.Y = -v.Y;
             v.Z = -v.Z;
-            v.Z = -v.W;
+            v.W = -v.W;
             return ref v;
         }
 

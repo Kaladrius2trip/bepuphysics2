@@ -1,23 +1,19 @@
 ﻿using BepuPhysics.Collidables;
 using BepuPhysics.CollisionDetection;
-using BepuPhysics.Constraints;
 using BepuUtilities;
-using BepuUtilities.Collections;
 using BepuUtilities.Memory;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Text;
 
 namespace BepuPhysics
 {
-    public struct BoundsContinuation
+    public readonly struct BoundsContinuation
     {
         //Bits 0-30: body index
         //Bit 31: compound flag; if set, the continuation should merge into the target slot rather than merely setting it.
-        uint packed;
+        readonly uint packed;
 
         /// <summary>
         /// Gets the index of the body associated with this continuation.
@@ -43,6 +39,12 @@ namespace BepuPhysics
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private BoundsContinuation(uint packed)
+        {
+            this.packed = packed;
+        }
+
         /// <summary>
         /// Creates a bounding box calculation continuation for a given noncompound body.
         /// </summary>
@@ -50,9 +52,7 @@ namespace BepuPhysics
         public static BoundsContinuation CreateContinuation(int bodyIndex)
         {
             Debug.Assert(bodyIndex >= 0);
-            BoundsContinuation toReturn;
-            toReturn.packed = (uint)bodyIndex;
-            return toReturn;
+            return new BoundsContinuation((uint)bodyIndex);
         }
         /// <summary>
         /// Creates a bounding box calculation continuation for a given compound body.
@@ -61,9 +61,7 @@ namespace BepuPhysics
         public static BoundsContinuation CreateCompoundChildContinuation(int compoundBodyIndex)
         {
             Debug.Assert(compoundBodyIndex >= 0);
-            BoundsContinuation toReturn;
-            toReturn.packed = (1u << 31) | (uint)compoundBodyIndex;
-            return toReturn;
+            return new BoundsContinuation((1u << 31) | (uint)compoundBodyIndex);
         }
     }
 
@@ -129,7 +127,7 @@ namespace BepuPhysics
         /// </summary>
         public const int CollidablesPerFlush = 16;
 
-        public unsafe BoundingBoxBatcher(Bodies bodies, Shapes shapes, BroadPhase broadPhase, BufferPool pool, float dt)
+        public BoundingBoxBatcher(Bodies bodies, Shapes shapes, BroadPhase broadPhase, BufferPool pool, float dt)
         {
             this.bodies = bodies;
             this.shapes = shapes;

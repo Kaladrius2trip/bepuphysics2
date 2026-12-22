@@ -15,8 +15,8 @@ namespace BepuPhysics.CollisionDetection.SweepTasks
     {
         public CompoundHomogeneousCompoundSweepTask()
         {
-            ShapeTypeIndexA = default(TCompoundA).TypeId;
-            ShapeTypeIndexB = default(TCompoundB).TypeId;
+            ShapeTypeIndexA = TCompoundA.TypeId;
+            ShapeTypeIndexB = TCompoundB.TypeId;
         }
 
         protected unsafe override bool PreorderedTypeSweep<TSweepFilter>(
@@ -26,13 +26,12 @@ namespace BepuPhysics.CollisionDetection.SweepTasks
             bool flipRequired, ref TSweepFilter filter, Shapes shapes, SweepTaskRegistry sweepTasks, BufferPool pool, out float t0, out float t1, out Vector3 hitLocation, out Vector3 hitNormal)
         {
             ref var compoundB = ref Unsafe.AsRef<TCompoundB>(shapeDataB);
-            TOverlapFinder overlapFinder = default;
             t0 = float.MaxValue;
             t1 = float.MaxValue;
             hitLocation = new Vector3();
             hitNormal = new Vector3();
             ref var compoundA = ref Unsafe.AsRef<TCompoundA>(shapeDataA);
-            overlapFinder.FindOverlaps(ref compoundA, orientationA, velocityA, ref compoundB, offsetB, orientationB, velocityB, maximumT, shapes, pool, out var overlaps);
+            TOverlapFinder.FindOverlaps(ref compoundA, orientationA, velocityA, ref compoundB, offsetB, orientationB, velocityB, maximumT, shapes, pool, out var overlaps);
             for (int i = 0; i < overlaps.ChildCount; ++i)
             {
                 ref var childOverlaps = ref overlaps.GetOverlapsForChild(i);
@@ -44,11 +43,11 @@ namespace BepuPhysics.CollisionDetection.SweepTasks
                         compoundB.GetPosedLocalChild(triangleIndex, out var childB, out var childPoseB);
                         ref var compoundChild = ref compoundA.GetChild(childOverlaps.ChildIndex);
                         var compoundChildType = compoundChild.ShapeIndex.Type;
-                        var task = sweepTasks.GetTask(compoundChildType, Triangle.Id);
+                        var task = sweepTasks.GetTask(compoundChildType, TChildShapeB.TypeId);
                         shapes[compoundChildType].GetShapeData(compoundChild.ShapeIndex.Index, out var compoundChildShapeData, out _);
                         if (task.Sweep(
-                            compoundChildShapeData, compoundChildType, CompoundChild.AsPose(ref compoundChild), orientationA, velocityA,
-                            Unsafe.AsPointer(ref childB), Triangle.Id, childPoseB, offsetB, orientationB, velocityB,
+                            compoundChildShapeData, compoundChildType, compoundChild.AsPose(), orientationA, velocityA,
+                            Unsafe.AsPointer(ref childB), TChildShapeB.TypeId, childPoseB, offsetB, orientationB, velocityB,
                             maximumT, minimumProgression, convergenceThreshold, maximumIterationCount,
                             out var t0Candidate, out var t1Candidate, out var hitLocationCandidate, out var hitNormalCandidate))
                         {

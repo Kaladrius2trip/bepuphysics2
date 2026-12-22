@@ -1,11 +1,9 @@
 ﻿using BepuUtilities;
 using BepuUtilities.Memory;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Text;
 
 namespace BepuPhysics.Trees
 {
@@ -113,11 +111,11 @@ namespace BepuPhysics.Trees
 
     public interface IRayLeafTester
     {
-        unsafe void TestLeaf(int leafIndex, RayData* rayData, float* maximumT);
+        unsafe void TestLeaf(int leafIndex, RayData* rayData, float* maximumT, BufferPool pool);
     }
     public interface IBatchedRayLeafTester : IRayLeafTester
     {
-        void RayTest(int leafIndex, ref RaySource rays);
+        void RayTest(int leafIndex, ref RaySource rays, BufferPool pool);
     }
 
 
@@ -170,7 +168,22 @@ namespace BepuPhysics.Trees
             ResizeRayStacks(rayCapacity, treeDepthForPreallocation);
 
             stackPointer = stackPointerA0 = stackPointerB = stackPointerA1 = 0;
+        }
 
+        /// <summary>
+        /// Disposes all the resources backing the ray batcher.
+        /// </summary>
+        public void Dispose()
+        {
+            pool.Return(ref rayIndicesA0);
+            pool.Return(ref rayIndicesB);
+            pool.Return(ref rayIndicesA1);
+            pool.Return(ref stack);
+            //Easier to catch bugs if the references get cleared.
+            pool.Return(ref fallbackStack);
+            pool.Return(ref batchOriginalRays);
+            pool.Return(ref batchRays);
+            this = default;
         }
 
         void ResizeRayStacks(int rayCapacity, int treeDepthForPreallocation)
@@ -259,7 +272,7 @@ namespace BepuPhysics.Trees
             int this[int rayIndex] { get; }
         }
 
-        unsafe struct RootRaySource : ITreeRaySource
+        struct RootRaySource : ITreeRaySource
         {
             int rayCount;
 
@@ -314,7 +327,7 @@ namespace BepuPhysics.Trees
             }
         }
 
-        unsafe void TestNode<TRaySource>(ref Node node, byte depth, ref TRaySource raySource) where TRaySource : struct, ITreeRaySource
+        void TestNode<TRaySource>(ref Node node, byte depth, ref TRaySource raySource) where TRaySource : struct, ITreeRaySource
         {
             int a0Start = stackPointerA0;
             int bStart = stackPointerB;
@@ -419,9 +432,7 @@ namespace BepuPhysics.Trees
         {
             Debug.Assert(stackPointerA0 == 0 && stackPointerB == 0 && stackPointerA1 == 0 && stackPointer == 0,
                 "At the beginning of the traversal, there should exist no entries on the traversal stack.");
-            Debug.Assert(tree.ComputeMaximumDepth() < fallbackStack.Length, "At the moment, we assume that no tree will have more than 256 levels. " +
-                "This isn't a hard guarantee; if you hit this, please report it- it probably means there is some goofy pathological case badness in the builder or refiner." +
-                "Would be nice to replace this with a properly tracked tree depth so correctness isn't conditional.");
+
             if (tree.LeafCount == 0)
                 return;
 
@@ -498,7 +509,7 @@ namespace BepuPhysics.Trees
                     {
                         //This is a leaf node.
                         var rayStackSource = new RaySource(batchRays.Memory, batchOriginalRays.Memory, rayStackStart, entry.RayCount);
-                        leafTester.RayTest(Tree.Encode(entry.NodeIndex), ref rayStackSource);
+                        leafTester.RayTest(Tree.Encode(entry.NodeIndex), ref rayStackSource, pool);
                     }
                 }
                 else
@@ -507,7 +518,7 @@ namespace BepuPhysics.Trees
                     for (int i = 0; i < entry.RayCount; ++i)
                     {
                         var rayIndex = rayStackStart[i];
-                        tree.RayCast(entry.NodeIndex, batchRays.Memory + rayIndex, batchOriginalRays.Memory + rayIndex, fallbackStack.Memory, ref leafTester);
+                        tree.RayCast(entry.NodeIndex, batchRays.Memory + rayIndex, batchOriginalRays.Memory + rayIndex, fallbackStack, pool, ref leafTester);
                     }
                 }
             }
@@ -546,22 +557,6 @@ namespace BepuPhysics.Trees
         {
             batchRayCount = 0;
         }
-
-        /// <summary>
-        /// Disposes all the resources backing the ray batcher.
-        /// </summary>
-        public void Dispose()
-        {
-            pool.ReturnUnsafely(rayIndicesA0.Id);
-            pool.ReturnUnsafely(rayIndicesB.Id);
-            pool.ReturnUnsafely(rayIndicesA1.Id);
-            pool.ReturnUnsafely(stack.Id);
-            pool.ReturnUnsafely(batchOriginalRays.Id);
-            pool.ReturnUnsafely(batchRays.Id);
-            //Easier to catch bugs if the references get cleared.
-            this = default;
-        }
-
 
     }
 }
