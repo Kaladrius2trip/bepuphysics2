@@ -148,6 +148,7 @@ namespace DemoTests
             Test<AngularAxisGearMotor>(pool, random, 2);
             Test<CenterDistanceLimit>(pool, random, 2);
             Test<GearConstraint>(pool, random, 2);
+            Test<Differential>(pool, random, 4);
 
             pool.Clear();
         }

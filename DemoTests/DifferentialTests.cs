@@ -1,0 +1,502 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuPhysics.Constraints;
+using BepuUtilities;
+using BepuUtilities.Memory;
+using Demos;
+using Demos.Demos;
+using Demos.Demos.Cars;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace DemoTests;
+
+/// <summary>
+/// Checks <see cref="Differential"/> against closed form solutions and in the situations a sandbox game would put it in.
+/// </summary>
+public class DifferentialTests
+{
+    const float Dt = 1 / 60f;
+    const int Substeps = 8;
+    static readonly Vector3 X = Vector3.UnitX, Z = Vector3.UnitZ;
+
+    readonly ITestOutputHelper output;
+    public DifferentialTests(ITestOutputHelper output) => this.output = output;
+
+    sealed class Rig : IDisposable
+    {
+        public readonly BufferPool Pool = new();
+        public readonly Simulation Simulation;
+        int count;
+
+        public Rig(int substeps = Substeps, int iterations = 1)
+        {
+            Simulation = Simulation.Create(Pool, new DemoNarrowPhaseCallbacks(new SpringSettings(30, 1)), new DemoPoseIntegratorCallbacks(default, 0, 0), new SolveDescription(iterations, substeps));
+        }
+
+        public static BodyInertia Inertia(float inertia, float mass = 1) => new()
+        {
+            InverseMass = 1 / mass,
+            InverseInertiaTensor = new Symmetric3x3 { XX = 1 / inertia, YY = 1 / inertia, ZZ = 1 / inertia }
+        };
+
+        //Bodies have no shapes and don't share positions, so nothing but the constraints can act on them.
+        public BodyHandle Shaft(float inertia) => Simulation.Bodies.Add(BodyDescription.CreateDynamic(new Vector3(++count * 5, 0, 0), Inertia(inertia), default, -1));
+        public BodyHandle Fixed() => Simulation.Bodies.Add(BodyDescription.CreateKinematic(new Vector3(0, 20, ++count * 5), default, -1));
+
+        public void Torque(BodyHandle shaft, Vector3 axis, float torque) =>
+            Simulation.Solver.Add(shaft, new OneBodyAngularMotor { TargetVelocity = axis * MathF.CopySign(1e6f, torque), Settings = new MotorSettings(MathF.Abs(torque), 0) });
+        //Motor damping acts relative to the body's inertia.
+        public void Drag(BodyHandle shaft, float inertia, float drag) =>
+            Simulation.Solver.Add(shaft, new OneBodyAngularMotor { Settings = new MotorSettings(float.MaxValue, inertia / drag) });
+
+        public float Spin(BodyHandle shaft, Vector3 axis) => Vector3.Dot(Simulation.Bodies[shaft].Velocity.Angular, axis);
+        public DifferentialTorques Torques(ConstraintHandle differential) => DifferentialTorques.Read(Simulation, differential, Dt / Simulation.Solver.SubstepCount);
+
+        public void Run(float duration, Action beforeStep = null)
+        {
+            var steps = (int)MathF.Round(duration / Dt);
+            for (int i = 0; i < steps; ++i)
+            {
+                beforeStep?.Invoke();
+                Simulation.Timestep(Dt);
+            }
+        }
+
+        public void Dispose()
+        {
+            Simulation.Dispose();
+            Pool.Clear();
+        }
+    }
+
+    static void Close(float expected, float actual, float relativeTolerance, string name)
+    {
+        Assert.True(MathF.Abs(expected - actual) <= relativeTolerance * MathF.Max(1, MathF.Abs(expected)), $"{name}: expected {expected}, got {actual}");
+    }
+
+    [Theory]
+    [InlineData(1f, 1f, 1f)]
+    [InlineData(1f, 3f, 1f)]
+    [InlineData(3f, 1f, 1f)]
+    [InlineData(1f, 40f, 1f)]
+    [InlineData(0.02f, 0.06f, 0.02f)]
+    public void OpenDifferential_LoadOnOneSideReachesEverything(float dragA, float dragB, float inertia)
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(inertia), b = rig.Shaft(inertia), input = rig.Shaft(0.1f * inertia), housing = rig.Fixed();
+        rig.Drag(a, inertia, dragA);
+        rig.Drag(b, inertia, dragB);
+        const float inputTorque = 2, ratio = 4;
+        rig.Torque(input, Z, inputTorque);
+        var differential = rig.Simulation.Solver.Add(a, b, input, housing, new Differential(X, X, Z, ratio));
+        rig.Run(15);
+
+        var side = inputTorque * ratio / 2;
+        var torques = rig.Torques(differential);
+        Close(side, torques.OutputA, 0.002f, "torque A");
+        Close(side, torques.OutputB, 0.002f, "torque B");
+        Close(inputTorque, torques.InputLoad, 0.002f, "input load");
+        float spinA = rig.Spin(a, X), spinB = rig.Spin(b, X), spinInput = rig.Spin(input, Z);
+        Close(side / dragA, spinA, 0.005f, "spin A");
+        Close(side / dragB, spinB, 0.005f, "spin B");
+        Close(ratio * (spinA + spinB) / 2, spinInput, 0.0005f, "gear relation under load");
+        Close(dragA * spinA * spinA + dragB * spinB * spinB, inputTorque * spinInput, 0.005f, "power");
+    }
+
+    [Theory]
+    [InlineData(0f, 0f)]
+    [InlineData(0.1f, 0.2f)]
+    [InlineData(float.MaxValue, 0f)]
+    public void SidesAreInterchangeable(float preload, float bias)
+    {
+        //The same scene twice with the outputs swapped. Any preference for the output that is solved first would make the results differ.
+        (float Loaded, float Free, float Input) RunScene(bool swap)
+        {
+            using var rig = new Rig();
+            BodyHandle loaded = rig.Shaft(0.5f), free = rig.Shaft(0.5f), input = rig.Shaft(0.02f), housing = rig.Fixed();
+            rig.Torque(input, Z, 3);
+            var description = new Differential(X, X, Z, 4) { LockPreload = preload, LockBias = bias };
+            rig.Simulation.Solver.Add(swap ? free : loaded, swap ? loaded : free, input, housing, description);
+            var time = 0f;
+            rig.Run(3, () =>
+            {
+                time += Dt;
+                rig.Simulation.Bodies[loaded].ApplyAngularImpulse(X * (-20 * MathF.Max(0, MathF.Sin(time * 9)) * Dt));
+            });
+            return (rig.Spin(loaded, X), rig.Spin(free, X), rig.Spin(input, Z));
+        }
+        var normal = RunScene(false);
+        var swapped = RunScene(true);
+        output.WriteLine($"{normal} {swapped}");
+        Close(normal.Loaded, swapped.Loaded, 1e-4f, "loaded side");
+        Close(normal.Free, swapped.Free, 1e-4f, "free side");
+        Close(normal.Input, swapped.Input, 1e-4f, "input");
+    }
+
+    [Theory]
+    [InlineData(0f, 0.25f)]
+    [InlineData(2f, 0f)]
+    [InlineData(1f, 0.1f)]
+    public void LimitedSlip_SendsTheSetTorqueToTheSlowerSide(float preload, float bias)
+    {
+        using var rig = new Rig();
+        BodyHandle spinning = rig.Shaft(1), held = rig.Fixed(), input = rig.Shaft(0.1f), housing = rig.Fixed();
+        rig.Drag(spinning, 1, 1);
+        rig.Torque(input, Z, 5);
+        var differential = rig.Simulation.Solver.Add(spinning, held, input, housing, new Differential(X, X, Z, 4) { LockPreload = preload, LockBias = bias });
+        rig.Run(20);
+        var friction = preload + bias * 20;
+        var torques = rig.Torques(differential);
+        Close(10 - friction, torques.OutputA, 0.005f, "spinning side");
+        Close(10 + friction, torques.OutputB, 0.005f, "held side");
+        Close(5, torques.InputLoad, 0.005f, "input load");
+    }
+
+    [Fact]
+    public void Locked_KeepsOutputsTogetherUnderUnevenLoad()
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(1), b = rig.Shaft(1), input = rig.Shaft(0.1f), housing = rig.Fixed();
+        rig.Drag(a, 1, 0.1f);
+        rig.Drag(b, 1, 3);
+        rig.Torque(input, X, 10);
+        rig.Simulation.Solver.Add(a, b, input, housing, new Differential(X, X, X) { LockPreload = float.MaxValue });
+        var largestDifference = 0f;
+        rig.Run(10, () => largestDifference = MathF.Max(largestDifference, MathF.Abs(rig.Spin(a, X) - rig.Spin(b, X))));
+        Close(10 / 3.1f, rig.Spin(a, X), 0.005f, "spin");
+        Assert.True(largestDifference < 0.05f, $"outputs differed by {largestDifference}");
+    }
+
+    [Fact]
+    public void HousingTakesTheReaction()
+    {
+        //Nothing outside acts on this machine, so whatever its engine does, the total angular momentum has to stay zero.
+        using var rig = new Rig();
+        var bodies = rig.Simulation.Bodies;
+        var solver = rig.Simulation.Solver;
+        var housing = bodies.Add(BodyDescription.CreateDynamic(RigidPose.Identity, Rig.Inertia(20, 100), default, -1));
+        BodyHandle Mount(float inertia, Vector3 offset, Vector3 axis)
+        {
+            var shaft = bodies.Add(BodyDescription.CreateDynamic(offset, Rig.Inertia(inertia), default, -1));
+            solver.Add(housing, shaft, new Hinge { LocalOffsetA = offset, LocalHingeAxisA = axis, LocalHingeAxisB = axis, SpringSettings = new SpringSettings(60, 1) });
+            return shaft;
+        }
+        BodyHandle a = Mount(0.5f, -X, X), b = Mount(0.5f, X, X), input = Mount(0.1f, Z, Z);
+        solver.Add(input, housing, new AngularAxisMotor { LocalAxisA = Z, TargetVelocity = 1e6f, Settings = new MotorSettings(2, 0) });
+        solver.Add(a, b, input, housing, new Differential(X, X, Z, 4));
+        rig.Run(2);
+
+        Vector3 center = default, momentum = default;
+        var totalMass = 0f;
+        var all = new[] { housing, a, b, input };
+        foreach (var handle in all)
+        {
+            var mass = 1 / bodies[handle].LocalInertia.InverseMass;
+            center += mass * bodies[handle].Pose.Position;
+            totalMass += mass;
+        }
+        center /= totalMass;
+        foreach (var handle in all)
+        {
+            var body = bodies[handle];
+            momentum += body.Velocity.Angular / body.LocalInertia.InverseInertiaTensor.XX + Vector3.Cross(body.Pose.Position - center, body.Velocity.Linear) / body.LocalInertia.InverseMass;
+        }
+        Assert.True(rig.Spin(input, Z) > 10, "the machine should be running");
+        Assert.True(momentum.Length() < 0.01f, $"angular momentum appeared from nowhere: {momentum}");
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void AllWheelDrive_ThreeDifferentialsSettleOnTheExactSpeeds(int substeps)
+    {
+        using var rig = new Rig(substeps);
+        BodyHandle engine = rig.Shaft(0.05f), front = rig.Shaft(0.05f), rear = rig.Shaft(0.05f), housing = rig.Fixed();
+        BodyHandle[] wheels = { rig.Shaft(1), rig.Shaft(1), rig.Shaft(1), rig.Shaft(1) };
+        float[] drags = { 1, 2, 4, 40 };
+        for (int i = 0; i < 4; ++i)
+            rig.Drag(wheels[i], 1, drags[i]);
+        rig.Torque(engine, Z, 10);
+        rig.Simulation.Solver.Add(front, rear, engine, housing, new Differential(Z, Z, Z) { TorqueShareA = 0.4f });
+        rig.Simulation.Solver.Add(wheels[0], wheels[1], front, housing, new Differential(X, X, Z, 4));
+        rig.Simulation.Solver.Add(wheels[2], wheels[3], rear, housing, new Differential(X, X, Z, 4));
+        rig.Run(20);
+        float[] torques = { 8, 8, 12, 12 };
+        for (int i = 0; i < 4; ++i)
+            Close(torques[i] / drags[i], rig.Spin(wheels[i], X), 0.005f, $"wheel {i}");
+    }
+
+    [Theory]
+    [InlineData(5f)]
+    [InlineData(100f)]
+    [InlineData(1500f)]
+    public void ViolentLoadsDoNotBreakTheGears(float speed)
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(0.1f), b = rig.Shaft(0.1f), input = rig.Shaft(0.01f), housing = rig.Fixed();
+        var bodies = rig.Simulation.Bodies;
+        bodies[a].Velocity.Angular = bodies[b].Velocity.Angular = X * speed;
+        bodies[input].Velocity.Angular = Z * speed * 4;
+        var differential = rig.Simulation.Solver.Add(a, b, input, housing, new Differential(X, X, Z, 4));
+        var random = new Random(5);
+        rig.Run(5, () =>
+        {
+            //Each frame, jerk one of the outputs hard enough to change its speed by up to 100 rad/s.
+            bodies[random.Next(2) == 0 ? a : b].ApplyAngularImpulse(X * (10 * (2 * random.NextSingle() - 1)));
+        });
+        var before = bodies[a].Velocity.Angular.X + bodies[b].Velocity.Angular.X + 0.2f * bodies[input].Velocity.Angular.Z;
+        rig.Run(2);
+        rig.Simulation.Solver.GetDescription(differential, out Differential description);
+        output.WriteLine($"phase error {description.PhaseError}");
+        Assert.True(MathF.Abs(description.PhaseError) < 1e-3f, $"gears are left {description.PhaseError} rad out of phase");
+        Close((rig.Spin(a, X) + rig.Spin(b, X)) * 2, rig.Spin(input, Z), 0.001f, "gear relation");
+        //Energy must not be pumped into the machine once the jerking stops.
+        var after = bodies[a].Velocity.Angular.X + bodies[b].Velocity.Angular.X + 0.2f * bodies[input].Velocity.Angular.Z;
+        Assert.True(MathF.Abs(after) <= MathF.Abs(before) * 1.02f + 1, $"machine sped up on its own: {before} to {after}");
+    }
+
+    [Fact]
+    public void ChangingTheLockKeepsThePhase()
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(0.1f), b = rig.Shaft(0.1f), input = rig.Shaft(0.01f), housing = rig.Fixed();
+        rig.Drag(a, 0.1f, 1);
+        rig.Drag(b, 0.1f, 2);
+        rig.Torque(input, Z, 2);
+        var solver = rig.Simulation.Solver;
+        var differential = solver.Add(a, b, input, housing, new Differential(X, X, Z, 4));
+        rig.Run(5);
+        var toggle = false;
+        rig.Run(5, () =>
+        {
+            solver.GetDescription(differential, out Differential description);
+            description.LockPreload = (toggle = !toggle) ? 0.001f : 0;
+            solver.ApplyDescription(differential, description);
+        });
+        Close((rig.Spin(a, X) + rig.Spin(b, X)) * 2, rig.Spin(input, Z), 0.002f, "gear relation");
+        Close(2, rig.Torques(differential).InputLoad, 0.005f, "input load");
+    }
+
+    static Vector3[] RunCrowd(IThreadDispatcher dispatcher)
+    {
+        using var rig = new Rig();
+        var random = new Random(5);
+        var tracked = new List<BodyHandle>();
+        for (int i = 0; i < 500; ++i)
+        {
+            BodyHandle a = rig.Shaft(1), b = rig.Shaft(1), input = rig.Shaft(0.05f), housing = rig.Shaft(20);
+            rig.Drag(a, 1, 1 + random.NextSingle());
+            rig.Drag(b, 1, 1 + 5 * random.NextSingle());
+            rig.Torque(input, Z, 1 + random.NextSingle());
+            rig.Simulation.Solver.Add(a, b, input, housing, new Differential(X, X, Z, 4) { LockBias = i % 3 * 0.1f });
+            tracked.Add(a);
+            tracked.Add(input);
+            tracked.Add(housing);
+        }
+        for (int i = 0; i < 120; ++i)
+            rig.Simulation.Timestep(Dt, dispatcher);
+        return tracked.ConvertAll(handle => rig.Simulation.Bodies[handle].Velocity.Angular).ToArray();
+    }
+
+    [Fact]
+    public void MultithreadingGivesTheSameResult()
+    {
+        var single = RunCrowd(null);
+        using var dispatcher = new ThreadDispatcher(4);
+        var multiple = RunCrowd(dispatcher);
+        for (int i = 0; i < single.Length; ++i)
+            Assert.True((single[i] - multiple[i]).Length() <= 1e-3f * (1 + single[i].Length()), $"body {i}: {single[i]} vs {multiple[i]}");
+    }
+
+    sealed class Road : IDisposable
+    {
+        public readonly BufferPool Pool = new();
+        public readonly Simulation Simulation;
+        public readonly RearWheelDriveCar Car;
+        public BodyHandle Left => Car.Car.BackLeftWheel.Wheel;
+        public BodyHandle Right => Car.Car.BackRightWheel.Wheel;
+        public BodyReference Body => Simulation.Bodies[Car.Car.Body];
+
+        public Road(float leftFriction, float rightFriction, float preload = 0, float bias = 0)
+        {
+            var properties = new CollidableProperty<CarBodyProperties>();
+            Simulation = Simulation.Create(Pool, new CarCallbacks { Properties = properties }, new DemoPoseIntegratorCallbacks(new Vector3(0, -10, 0)), new SolveDescription(4, 8));
+            Simulation.Statics.Add(new StaticDescription(new Vector3(0, -0.5f, 0), Simulation.Shapes.Add(new Box(2000, 1, 2000))));
+            Car = RearWheelDriveCar.Create(Simulation, properties, new RigidPose(new Vector3(0, 0.8f, 0)));
+            properties[Left].Friction = leftFriction;
+            properties[Right].Friction = rightFriction;
+            Car.SetLock(Simulation, preload, bias);
+            Run(1);
+        }
+
+        public void Run(float duration)
+        {
+            for (int i = 0; i < duration / Dt; ++i)
+                Simulation.Timestep(Dt);
+        }
+
+        public void Dispose()
+        {
+            Simulation.Dispose();
+            Pool.Clear();
+        }
+    }
+
+    (float LeftSpin, float RightSpin, float Travel, float Sideways) DriveCar(float leftFriction, float rightFriction, float preload = 0, float bias = 0)
+    {
+        using var road = new Road(leftFriction, rightFriction, preload, bias);
+        var start = road.Body.Pose.Position;
+        road.Car.SetEngine(road.Simulation, 200, 3);
+        road.Run(2);
+        var travel = road.Body.Pose.Position - start;
+        var result = (road.Car.GetWheelSpin(road.Simulation, road.Left), road.Car.GetWheelSpin(road.Simulation, road.Right), travel.Z, travel.X);
+        output.WriteLine($"friction {leftFriction}/{rightFriction}, preload {preload}, bias {bias}: {result}");
+        return result;
+    }
+
+    [Fact]
+    public void Car_BothWheelsBehaveTheSameOnEqualGround()
+    {
+        //High grip rolls, low grip spins both wheels. Either way, neither wheel may be treated differently.
+        foreach (var friction in new[] { 1.5f, 0.05f })
+        {
+            var (left, right, travel, sideways) = DriveCar(friction, friction);
+            Close(left, right, 0.02f, "wheel speeds");
+            //With friction 0.05 on half of the car's weight, 2 seconds are enough for about 0.5 m.
+            Assert.True(travel > 0.45f, $"car should move forward, moved {travel}");
+            Assert.True(MathF.Abs(sideways) < 0.05f * travel, $"car should go straight, drifted {sideways}");
+        }
+    }
+
+    [Fact]
+    public void Car_OneWheelOnIce()
+    {
+        var iceRight = DriveCar(1.5f, 0.05f);
+        var iceLeft = DriveCar(0.05f, 1.5f);
+        var limited = DriveCar(1.5f, 0.05f, 0.5f, 0.3f);
+        var locked = DriveCar(1.5f, 0.05f, float.MaxValue);
+        Assert.True(iceRight.RightSpin > iceRight.LeftSpin + 10, "the wheel on ice should spin up");
+        Close(iceRight.RightSpin, iceLeft.LeftSpin, 0.03f, "ice on either side: spinning wheel");
+        Close(iceRight.Travel, iceLeft.Travel, 0.03f, "ice on either side: travel");
+        Assert.True(limited.Travel > iceRight.Travel * 1.2f, "limited slip should pull better than open");
+        Assert.True(locked.Travel > limited.Travel, "locked should pull best");
+        Close(locked.LeftSpin, locked.RightSpin, 0.01f, "locked wheels");
+    }
+
+    [Fact]
+    public void Car_SleepsAndDrivesOffAgain()
+    {
+        using var road = new Road(1.5f, 1.5f);
+        road.Car.SetEngine(road.Simulation, 0, 1);
+        road.Run(10);
+        Assert.False(road.Body.Awake, "a parked car should fall asleep");
+        var restingVelocity = road.Body.Velocity.Linear;
+        var start = road.Body.Pose.Position;
+        road.Simulation.Awakener.AwakenBody(road.Car.Car.Body);
+        road.Run(5 * Dt);
+        Assert.True((road.Body.Velocity.Linear - restingVelocity).Length() < 0.02f, "waking up should not jolt the car");
+        Assert.True(MathF.Abs(road.Car.GetWheelSpin(road.Simulation, road.Left)) < 0.01f, "waking up should not turn the wheels");
+        road.Car.SetEngine(road.Simulation, 200, 3);
+        road.Run(2);
+        Assert.True(road.Body.Pose.Position.Z - start.Z > 1, "the car should drive off");
+        Close(road.Car.GetWheelSpin(road.Simulation, road.Left), road.Car.GetWheelSpin(road.Simulation, road.Right), 0.02f, "wheel speeds");
+    }
+
+    [Fact]
+    public void SandboxDemo_StandsKeepWorkingWhenAWheelIsGrabbed()
+    {
+        using var demo = new DifferentialSandboxDemo();
+        demo.Initialize(null, new DemoRenderer.Camera(1, 1, 0.1f, 1000));
+        var simulation = demo.Simulation;
+        void Run(float duration)
+        {
+            for (int i = 0; i < duration / Dt; ++i)
+                demo.Update(null, null, null, Dt);
+        }
+        float Spin(BodyHandle shaft)
+        {
+            var body = simulation.Bodies[shaft];
+            return Vector3.Dot(body.Velocity.Angular, QuaternionEx.Transform(Vector3.UnitY, body.Pose.Orientation));
+        }
+        Run(5);
+        var stands = demo.Stands;
+        foreach (var stand in stands)
+        {
+            Close(5, Spin(stand.Left), 0.02f, $"{stand.Name} left");
+            Close(5, Spin(stand.Right), 0.02f, $"{stand.Name} right");
+            //Same constraints and limits as Grabber: pull on the rim and hold the orientation.
+            var body = simulation.Bodies[stand.Left];
+            var grabPoint = new Vector3(0.7f, 0.15f, 0);
+            simulation.Solver.Add(stand.Left, new OneBodyLinearServo { LocalOffset = grabPoint, Target = body.Pose.Position + QuaternionEx.Transform(grabPoint, body.Pose.Orientation) + new Vector3(0, 0.5f, 0.5f), ServoSettings = new ServoSettings(float.MaxValue, 0, 360), SpringSettings = new SpringSettings(5, 2) });
+            simulation.Solver.Add(stand.Left, new OneBodyAngularServo { TargetOrientation = body.Pose.Orientation, ServoSettings = new ServoSettings(float.MaxValue, 0, 130), SpringSettings = new SpringSettings(5, 2) });
+        }
+        Run(5);
+        foreach (var stand in stands)
+        {
+            float left = Spin(stand.Left), right = Spin(stand.Right), input = Spin(stand.Input);
+            var distance = (simulation.Bodies[stand.Left].Pose.Position - simulation.Bodies[stand.Right].Pose.Position).Length();
+            output.WriteLine($"{stand.Name}: left {left}, right {right}, input {input}, distance between wheels {distance}");
+            Close(0, left, 0.05f, $"{stand.Name} held wheel");
+            Close((left + right) * 2, input, 0.01f, $"{stand.Name} gear relation");
+            Assert.True(MathF.Abs(distance - 2) < 0.1f, $"{stand.Name} fell apart");
+        }
+        Close(10, Spin(stands[0].Right), 0.05f, "the free wheel of the open differential turns twice as fast");
+        Close(0, Spin(stands[2].Right), 0.05f, "the locked differential stops with the held wheel");
+    }
+
+    [Theory]
+    [InlineData(5f)]
+    [InlineData(50f)]
+    [InlineData(500f)]
+    public void Gears_StayMeshedWhenOneIsGrabbed(float speed)
+    {
+        using var rig = new Rig(4, 8);
+        const float ratio = -4;
+        BodyHandle a = rig.Shaft(0.5f), b = rig.Shaft(0.5f);
+        var bodies = rig.Simulation.Bodies;
+        var solver = rig.Simulation.Solver;
+        bodies[a].Velocity.Angular = X * speed;
+        bodies[b].Velocity.Angular = X * speed * ratio;
+        var gear = solver.Add(a, b, new GearConstraint { LocalAxisA = X, LocalAxisB = X, Ratio = ratio, SpringSettings = new SpringSettings(60, 1) });
+        rig.Run(1);
+        //This is what grabbing a body with the mouse does to its rotation.
+        solver.Add(a, new OneBodyAngularServo { TargetOrientation = bodies[a].Pose.Orientation, ServoSettings = new ServoSettings(float.MaxValue, 0, 150), SpringSettings = new SpringSettings(5, 2) });
+        var largestSlip = 0f;
+        rig.Run(4, () => largestSlip = MathF.Max(largestSlip, MathF.Abs(ratio * rig.Spin(a, X) - rig.Spin(b, X))));
+        solver.GetDescription(gear, out GearConstraint description);
+        output.WriteLine($"speed {speed}: slip {largestSlip}, phase error {description.PhaseError}");
+        Assert.True(largestSlip < 3, $"gears slipped by {largestSlip} rad/s");
+        Assert.True(MathF.Abs(description.PhaseError) < 0.05f, $"gears are left {description.PhaseError} rad out of phase");
+    }
+
+    [Fact]
+    public void Gears_DoNotSlipUnderSustainedTorque()
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(0.02f), b = rig.Shaft(0.02f);
+        rig.Torque(a, X, 10);
+        rig.Drag(b, 0.02f, 0.5f);
+        rig.Simulation.Solver.Add(a, b, new GearConstraint { LocalAxisA = X, LocalAxisB = X, Ratio = -2, SpringSettings = new SpringSettings(60, 1) });
+        rig.Run(10);
+        Close(-10, rig.Spin(b, X), 0.005f, "driven gear");
+        Close(5, rig.Spin(a, X), 0.005f, "driving gear");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void GearMotor_RespectsItsForceLimit(int iterations)
+    {
+        using var rig = new Rig(Substeps, iterations);
+        BodyHandle a = rig.Shaft(1), b = rig.Fixed();
+        rig.Simulation.Bodies[b].Velocity.Angular = X * 1000;
+        rig.Simulation.Solver.Add(a, b, new AngularAxisGearMotor { LocalAxisA = X, VelocityScale = 1, Settings = new MotorSettings(1, 0) });
+        rig.Run(1);
+        Close(1, rig.Spin(a, X), 0.01f, "speed gained from a torque of 1 in 1 second");
+    }
+}

@@ -77,6 +77,7 @@ public class DemoSet
         AddOption<ConstraintTestDemo>();
         AddOption<DifferentialDemo>();
         AddOption<DifferentialCarDemo>();
+        AddOption<DifferentialSandboxDemo>();
     }
 
     public int Count { get { return options.Count; } }
