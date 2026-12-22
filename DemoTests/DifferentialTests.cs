@@ -577,6 +577,74 @@ public class DifferentialTests
         Close(normal.Housing, swapped.Housing, 1e-4f, "housing");
     }
 
+    /// <summary>
+    /// Solves one motorized differential with aligned axes and checks the result: both impulses are within their limits, and an impulse only leaves an error behind
+    /// if it is at its limit and pushes in the direction that reduces the error.
+    /// </summary>
+    static bool MotorSolutionIsValid(float inverseInertiaA, float inverseInertiaB, float inverseInertiaHousing, float spinA, float spinB, float shareA, float target,
+        float maximumMotor, float preload, float bias, out string result)
+    {
+        static BodyInertiaWide Wide(float inverseInertia)
+        {
+            var inertia = new BodyInertiaWide();
+            inertia.InverseInertiaTensor.XX = inertia.InverseInertiaTensor.YY = inertia.InverseInertiaTensor.ZZ = new Vector<float>(inverseInertia);
+            return inertia;
+        }
+        Vector3Wide.Broadcast(X, out var axis);
+        QuaternionWide.Broadcast(Quaternion.Identity, out var orientation);
+        Vector3Wide position = default;
+        var prestep = new DifferentialMotorPrestepData
+        {
+            LocalAxisA = axis,
+            LocalAxisB = axis,
+            TorqueShareA = new Vector<float>(shareA),
+            TargetVelocity = new Vector<float>(target),
+            LockPreload = new Vector<float>(preload),
+            LockBias = new Vector<float>(bias),
+            Settings = new MotorSettingsWide { MaximumForce = new Vector<float>(maximumMotor), Damping = new Vector<float>(float.MaxValue) }
+        };
+        BodyVelocityWide a = default, b = default, housing = default;
+        a.Angular.X = new Vector<float>(spinA);
+        b.Angular.X = new Vector<float>(spinB);
+        DifferentialMotorAccumulatedImpulses impulses = default;
+        //With a time step of 1, forces and impulses are the same numbers.
+        DifferentialMotorFunctions.Solve(position, orientation, Wide(inverseInertiaA), position, orientation, Wide(inverseInertiaB), position, orientation, Wide(inverseInertiaHousing),
+            1, 1, ref prestep, ref impulses, ref a, ref b, ref housing);
+        float motor = impulses.Motor[0], locking = impulses.Lock[0];
+        float relativeA = a.Angular.X[0] - housing.Angular.X[0], relativeB = b.Angular.X[0] - housing.Angular.X[0];
+        var motorError = target - (shareA * relativeA + (1 - shareA) * relativeB);
+        var lockError = relativeB - relativeA;
+        var maximumLock = preload + bias * MathF.Abs(motor);
+        var tolerance = 1e-3f * (1 + MathF.Abs(target) + MathF.Abs(spinA) + MathF.Abs(spinB) + (inverseInertiaA + inverseInertiaB + inverseInertiaHousing) * (MathF.Abs(motor) + MathF.Abs(locking)));
+        static bool RowIsValid(float impulse, float limit, float error, float tolerance) =>
+            MathF.Abs(impulse) <= limit * 1.0001f + 1e-6f && (MathF.Abs(error) <= tolerance || (MathF.Abs(impulse) >= limit * 0.9999f - 1e-6f && impulse * error >= 0));
+        result = $"motor {motor} of {maximumMotor}, error {motorError}; lock {locking} of {maximumLock}, error {lockError}";
+        return RowIsValid(motor, maximumMotor, motorError, tolerance) && RowIsValid(locking, maximumLock, lockError, tolerance);
+    }
+
+    [Fact]
+    public void Motor_NeverPushesAwayFromItsTarget()
+    {
+        //Friction depends on the motor. Cutting the motor to its limit also cuts the friction, and the motor may then have to push the other way.
+        var valid = MotorSolutionIsValid(0.2f, 10, 0, -8, 8, 0.8f, -6, 0.4f, 0.4f, 0.4f, out var result);
+        output.WriteLine(result);
+        Assert.True(valid, result);
+
+        var random = new Random(5);
+        float Range(float minimum, float maximum) => minimum + (maximum - minimum) * random.NextSingle();
+        const int count = 200000;
+        int failures = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            float inverseA = MathF.Pow(10, Range(-2, 1)), inverseB = MathF.Pow(10, Range(-2, 1)), inverseHousing = i % 2 == 0 ? 0 : MathF.Pow(10, Range(-3, 0));
+            float spinA = Range(-10, 10), spinB = Range(-10, 10), shareA = i % 3 == 0 ? 0.5f : Range(0, 1), target = Range(-10, 10);
+            float maximum = i % 5 == 0 ? float.MaxValue : MathF.Pow(10, Range(-2, 2)), preload = i % 4 == 0 ? 0 : Range(0, 2), bias = i % 7 == 0 ? 0 : Range(0, 1);
+            if (!MotorSolutionIsValid(inverseA, inverseB, inverseHousing, spinA, spinB, shareA, target, maximum, preload, bias, out result) && failures++ < 5)
+                output.WriteLine($"1/IA {inverseA}, 1/IB {inverseB}, 1/IH {inverseHousing}, spins {spinA} {spinB}, share {shareA}, target {target}, preload {preload}, bias {bias}: {result}");
+        }
+        Assert.True(failures == 0, $"{failures} of {count} random differentials were solved incorrectly");
+    }
+
     [Fact]
     public void Motor_MatchesTheFullDifferential()
     {

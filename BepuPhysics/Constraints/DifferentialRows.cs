@@ -40,11 +40,12 @@ namespace BepuPhysics.Constraints
         /// <param name="gearTarget">Right hand side of the gear row, including the contribution of the current impulses.</param>
         /// <param name="lockTarget">Right hand side of the lock row, including the contribution of the current impulses.</param>
         /// <param name="effectiveMassCFMScale">Softness scale of the gear row.</param>
+        /// <param name="maximumGear">Largest magnitude of the gear impulse.</param>
         /// <param name="preload">Lock impulse that is always available.</param>
         /// <param name="lockBias">Additional lock impulse per unit of gear impulse.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Solve(in Vector<float> gearGear, in Vector<float> gearLock, in Vector<float> lockLock, in Vector<float> gearTarget, in Vector<float> lockTarget,
-            in Vector<float> effectiveMassCFMScale, in Vector<float> preload, in Vector<float> lockBias, out Vector<float> gear, out Vector<float> locking)
+            in Vector<float> effectiveMassCFMScale, in Vector<float> maximumGear, in Vector<float> preload, in Vector<float> lockBias, out Vector<float> gear, out Vector<float> locking)
         {
             //If every body on a row is immovable, no impulse can do anything about it.
             var minimum = new Vector<float>(1e-18f);
@@ -72,6 +73,64 @@ namespace BepuPhysics.Constraints
             var isSticking = Vector.LessThanOrEqual(Vector.Abs(stickingLock), preload + lockBias * Vector.Abs(stickingGear));
             gear = Vector.ConditionalSelect(isSticking, stickingGear, slidingGear);
             locking = Vector.ConditionalSelect(isSticking, stickingLock, slidingLock);
+
+            //If the gear row isn't strong enough, it stays at its limit. That also changes what the lock has to do and how much friction it has available.
+            var limitedGear = Vector.Min(maximumGear, Vector.Max(-maximumGear, gear));
+            ComputeError(limitedGear, gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, maximumGear, preload, lockBias, out var limitedLock, out var error, out var scale);
+            var isLimited = Vector.GreaterThan(Vector.Abs(gear), maximumGear);
+            gear = limitedGear;
+            locking = Vector.ConditionalSelect(isLimited, limitedLock, locking);
+
+            //Less gear impulse means less friction, so the gear row may now have to push the other way. Very strong bias can have the same effect without a limit. Both are rare.
+            var isWrong = Vector.GreaterThan(error, scale * new Vector<float>(1e-4f));
+            if (Vector.LessThanAny(isWrong, Vector<int>.Zero))
+                SolveSliding(isWrong, error, gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, maximumGear, preload, lockBias, ref gear, ref locking);
+        }
+
+        /// <summary>
+        /// Finds the lock impulse that goes with a gear impulse, and how far that pair is from solving the gear row.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void ComputeError(in Vector<float> gear, in Vector<float> gearGear, in Vector<float> gearLock, in Vector<float> lockLock, in Vector<float> gearTarget, in Vector<float> lockTarget,
+            in Vector<float> effectiveMassCFMScale, in Vector<float> maximumGear, in Vector<float> preload, in Vector<float> lockBias, out Vector<float> locking, out Vector<float> error, out Vector<float> scale)
+        {
+            var maximumLock = preload + lockBias * Vector.Abs(gear);
+            locking = Vector.ConditionalSelect(Vector.GreaterThan(lockLock, new Vector<float>(1e-18f)), (lockTarget - gearLock * gear) / lockLock, Vector<float>.Zero);
+            locking = Vector.Min(maximumLock, Vector.Max(-maximumLock, locking));
+            var remaining = effectiveMassCFMScale * (gearTarget - gearLock * locking) - gearGear * gear;
+            scale = effectiveMassCFMScale * (Vector.Abs(gearTarget) + Vector.Abs(gearLock * locking)) + gearGear * Vector.Abs(gear);
+            //At the limit, it's fine if the row would need an even larger impulse. It isn't fine if it would need a smaller one.
+            error = Vector.ConditionalSelect(Vector.GreaterThanOrEqual(gear, maximumGear), Vector.Max(Vector<float>.Zero, -remaining),
+                Vector.ConditionalSelect(Vector.LessThanOrEqual(gear, -maximumGear), Vector.Max(Vector<float>.Zero, remaining), Vector.Abs(remaining)));
+        }
+
+        /// <summary>
+        /// Tries every combination of sliding direction and gear direction, and the gear limits, and keeps the best one.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void SolveSliding(in Vector<int> isWrong, Vector<float> error, in Vector<float> gearGear, in Vector<float> gearLock, in Vector<float> lockLock, in Vector<float> gearTarget, in Vector<float> lockTarget,
+            in Vector<float> effectiveMassCFMScale, in Vector<float> maximumGear, in Vector<float> preload, in Vector<float> lockBias, ref Vector<float> gear, ref Vector<float> locking)
+        {
+            for (int i = 0; i < 6; ++i)
+            {
+                var gearDirection = new Vector<float>((i & 1) == 0 ? 1f : -1f);
+                Vector<float> candidate;
+                if (i < 4)
+                {
+                    //locking = lockDirection * (preload + lockBias * gearDirection * gear), inserted into the gear row.
+                    var gearLockWithDirection = effectiveMassCFMScale * gearLock * new Vector<float>(i < 2 ? 1f : -1f);
+                    candidate = (effectiveMassCFMScale * gearTarget - gearLockWithDirection * preload) / (gearGear + gearLockWithDirection * lockBias * gearDirection);
+                    candidate = Vector.Min(maximumGear, Vector.Max(-maximumGear, candidate));
+                }
+                else
+                    candidate = maximumGear * gearDirection;
+                ComputeError(candidate, gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, maximumGear, preload, lockBias, out var candidateLock, out var candidateError, out _);
+                //Invalid candidates have NaN or large errors, and are never better.
+                var isBetter = Vector.BitwiseAnd(isWrong, Vector.LessThan(candidateError, error));
+                gear = Vector.ConditionalSelect(isBetter, candidate, gear);
+                locking = Vector.ConditionalSelect(isBetter, candidateLock, locking);
+                error = Vector.ConditionalSelect(isBetter, candidateError, error);
+            }
         }
     }
 }

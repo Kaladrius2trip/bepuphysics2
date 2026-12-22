@@ -270,7 +270,7 @@ namespace BepuPhysics.Constraints
             var gearTarget = gearGear * accumulatedImpulses.Gear + gearLock * accumulatedImpulses.Lock - gearVelocity - prestep.PhaseError * positionErrorToVelocity;
             var lockTarget = gearLock * accumulatedImpulses.Gear + lockLock * accumulatedImpulses.Lock - lockVelocity;
             var preload = prestep.LockPreload * new Vector<float>(dt);
-            DifferentialRows.Solve(gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, preload, prestep.LockBias, out var gear, out var locking);
+            DifferentialRows.Solve(gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, new Vector<float>(float.MaxValue), preload, prestep.LockBias, out var gear, out var locking);
 
             var gearChange = gear - accumulatedImpulses.Gear;
             var lockChange = locking - accumulatedImpulses.Lock;

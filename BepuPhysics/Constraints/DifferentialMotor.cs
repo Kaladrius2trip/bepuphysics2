@@ -205,16 +205,7 @@ namespace BepuPhysics.Constraints
             var motorTarget = motorMotor * accumulatedImpulses.Motor + motorLock * accumulatedImpulses.Lock - motorVelocity + prestep.TargetVelocity;
             var lockTarget = motorLock * accumulatedImpulses.Motor + lockLock * accumulatedImpulses.Lock - lockVelocity;
             var preload = prestep.LockPreload * new Vector<float>(dt);
-            DifferentialRows.Solve(motorMotor, motorLock, lockLock, motorTarget, lockTarget, effectiveMassCFMScale, preload, prestep.LockBias, out var motor, out var locking);
-
-            //If the motor isn't strong enough, it runs exactly at its limit. That also changes what the lock has to do and how much friction it has available.
-            var limitedMotor = Vector.Min(maximumMotor, Vector.Max(-maximumMotor, motor));
-            var maximumLock = preload + prestep.LockBias * Vector.Abs(limitedMotor);
-            var limitedLock = Vector.ConditionalSelect(Vector.GreaterThan(lockLock, new Vector<float>(1e-18f)), (lockTarget - motorLock * limitedMotor) / lockLock, Vector<float>.Zero);
-            limitedLock = Vector.Min(maximumLock, Vector.Max(-maximumLock, limitedLock));
-            var isLimited = Vector.GreaterThan(Vector.Abs(motor), maximumMotor);
-            motor = Vector.ConditionalSelect(isLimited, limitedMotor, motor);
-            locking = Vector.ConditionalSelect(isLimited, limitedLock, locking);
+            DifferentialRows.Solve(motorMotor, motorLock, lockLock, motorTarget, lockTarget, effectiveMassCFMScale, maximumMotor, preload, prestep.LockBias, out var motor, out var locking);
 
             var motorChange = motor - accumulatedImpulses.Motor;
             var lockChange = locking - accumulatedImpulses.Lock;
