@@ -316,20 +316,20 @@ public class DifferentialTests
     {
         public readonly BufferPool Pool = new();
         public readonly Simulation Simulation;
-        public readonly RearWheelDriveCar Car;
-        public BodyHandle Left => Car.Car.BackLeftWheel.Wheel;
-        public BodyHandle Right => Car.Car.BackRightWheel.Wheel;
-        public BodyReference Body => Simulation.Bodies[Car.Car.Body];
+        public readonly Tractor Tractor;
+        public BodyHandle Left => Tractor.BackLeftWheel.Wheel;
+        public BodyHandle Right => Tractor.BackRightWheel.Wheel;
+        public BodyReference Body => Simulation.Bodies[Tractor.Body];
 
         public Road(float leftFriction, float rightFriction, float preload = 0, float bias = 0)
         {
             var properties = new CollidableProperty<CarBodyProperties>();
             Simulation = Simulation.Create(Pool, new CarCallbacks { Properties = properties }, new DemoPoseIntegratorCallbacks(new Vector3(0, -10, 0)), new SolveDescription(4, 8));
             Simulation.Statics.Add(new StaticDescription(new Vector3(0, -0.5f, 0), Simulation.Shapes.Add(new Box(2000, 1, 2000))));
-            Car = RearWheelDriveCar.Create(Simulation, properties, new RigidPose(new Vector3(0, 0.8f, 0)));
+            Tractor = Tractor.Create(Simulation, Pool, properties, new RigidPose(new Vector3(0, Tractor.RideHeight, 0)));
             properties[Left].Friction = leftFriction;
             properties[Right].Friction = rightFriction;
-            Car.SetLock(Simulation, preload, bias);
+            Tractor.SetLock(Simulation, preload, bias);
             Run(1);
         }
 
@@ -346,39 +346,39 @@ public class DifferentialTests
         }
     }
 
-    (float LeftSpin, float RightSpin, float Travel, float Sideways) DriveCar(float leftFriction, float rightFriction, float preload = 0, float bias = 0)
+    (float LeftSpin, float RightSpin, float Travel, float Sideways) DriveTractor(float leftFriction, float rightFriction, float preload = 0, float bias = 0)
     {
         using var road = new Road(leftFriction, rightFriction, preload, bias);
         var start = road.Body.Pose.Position;
-        road.Car.SetEngine(road.Simulation, 200, 3);
+        road.Tractor.SetEngine(road.Simulation, 60, 10);
         road.Run(2);
         var travel = road.Body.Pose.Position - start;
-        var result = (road.Car.GetWheelSpin(road.Simulation, road.Left), road.Car.GetWheelSpin(road.Simulation, road.Right), travel.Z, travel.X);
+        var result = (road.Tractor.GetWheelSpin(road.Simulation, road.Left), road.Tractor.GetWheelSpin(road.Simulation, road.Right), travel.Z, travel.X);
         output.WriteLine($"friction {leftFriction}/{rightFriction}, preload {preload}, bias {bias}: {result}");
         return result;
     }
 
     [Fact]
-    public void Car_BothWheelsBehaveTheSameOnEqualGround()
+    public void Tractor_BothWheelsBehaveTheSameOnEqualGround()
     {
         //High grip rolls, low grip spins both wheels. Either way, neither wheel may be treated differently.
         foreach (var friction in new[] { 1.5f, 0.05f })
         {
-            var (left, right, travel, sideways) = DriveCar(friction, friction);
+            var (left, right, travel, sideways) = DriveTractor(friction, friction);
             Close(left, right, 0.02f, "wheel speeds");
-            //With friction 0.05 on half of the car's weight, 2 seconds are enough for about 0.5 m.
-            Assert.True(travel > 0.45f, $"car should move forward, moved {travel}");
-            Assert.True(MathF.Abs(sideways) < 0.05f * travel, $"car should go straight, drifted {sideways}");
+            //With friction 0.05 on half of the tractor's weight, 2 seconds are enough for about 0.5 m.
+            Assert.True(travel > 0.45f, $"tractor should move forward, moved {travel}");
+            Assert.True(MathF.Abs(sideways) < 0.05f * travel, $"tractor should go straight, drifted {sideways}");
         }
     }
 
     [Fact]
-    public void Car_OneWheelOnIce()
+    public void Tractor_OneWheelOnIce()
     {
-        var iceRight = DriveCar(1.5f, 0.05f);
-        var iceLeft = DriveCar(0.05f, 1.5f);
-        var limited = DriveCar(1.5f, 0.05f, 0.5f, 0.3f);
-        var locked = DriveCar(1.5f, 0.05f, float.MaxValue);
+        var iceRight = DriveTractor(1.5f, 0.05f);
+        var iceLeft = DriveTractor(0.05f, 1.5f);
+        var limited = DriveTractor(1.5f, 0.05f, 0.5f, 0.3f);
+        var locked = DriveTractor(1.5f, 0.05f, float.MaxValue);
         Assert.True(iceRight.RightSpin > iceRight.LeftSpin + 10, "the wheel on ice should spin up");
         Close(iceRight.RightSpin, iceLeft.LeftSpin, 0.03f, "ice on either side: spinning wheel");
         Close(iceRight.Travel, iceLeft.Travel, 0.03f, "ice on either side: travel");
@@ -388,22 +388,37 @@ public class DifferentialTests
     }
 
     [Fact]
-    public void Car_SleepsAndDrivesOffAgain()
+    public void Tractor_OuterWheelTurnsFasterInACorner()
     {
         using var road = new Road(1.5f, 1.5f);
-        road.Car.SetEngine(road.Simulation, 0, 1);
+        road.Tractor.SetEngine(road.Simulation, 12, 10);
+        road.Tractor.Steer(road.Simulation, 0.4f);
+        road.Run(3);
+        float left = road.Tractor.GetWheelSpin(road.Simulation, road.Left), right = road.Tractor.GetWheelSpin(road.Simulation, road.Right);
+        output.WriteLine($"left {left}, right {right}, position {road.Body.Pose.Position}");
+        //The tractor starts facing +Z, so +X is on its left.
+        Assert.True(road.Body.Pose.Position.X > 0.3f, "positive angles should steer to the left");
+        Assert.True(right > left * 1.2f, "the wheel on the outside should turn faster");
+        Close(3, (left + right) * 0.5f, 0.03f, "average speed set by the driveshaft");
+    }
+
+    [Fact]
+    public void Tractor_SleepsAndDrivesOffAgain()
+    {
+        using var road = new Road(1.5f, 1.5f);
+        road.Tractor.SetEngine(road.Simulation, 0, 1);
         road.Run(10);
-        Assert.False(road.Body.Awake, "a parked car should fall asleep");
+        Assert.False(road.Body.Awake, "a parked tractor should fall asleep");
         var restingVelocity = road.Body.Velocity.Linear;
         var start = road.Body.Pose.Position;
-        road.Simulation.Awakener.AwakenBody(road.Car.Car.Body);
+        road.Simulation.Awakener.AwakenBody(road.Tractor.Body);
         road.Run(5 * Dt);
-        Assert.True((road.Body.Velocity.Linear - restingVelocity).Length() < 0.02f, "waking up should not jolt the car");
-        Assert.True(MathF.Abs(road.Car.GetWheelSpin(road.Simulation, road.Left)) < 0.01f, "waking up should not turn the wheels");
-        road.Car.SetEngine(road.Simulation, 200, 3);
+        Assert.True((road.Body.Velocity.Linear - restingVelocity).Length() < 0.02f, "waking up should not jolt the tractor");
+        Assert.True(MathF.Abs(road.Tractor.GetWheelSpin(road.Simulation, road.Left)) < 0.01f, "waking up should not turn the wheels");
+        road.Tractor.SetEngine(road.Simulation, 60, 10);
         road.Run(2);
-        Assert.True(road.Body.Pose.Position.Z - start.Z > 1, "the car should drive off");
-        Close(road.Car.GetWheelSpin(road.Simulation, road.Left), road.Car.GetWheelSpin(road.Simulation, road.Right), 0.02f, "wheel speeds");
+        Assert.True(road.Body.Pose.Position.Z - start.Z > 1, "the tractor should drive off");
+        Close(road.Tractor.GetWheelSpin(road.Simulation, road.Left), road.Tractor.GetWheelSpin(road.Simulation, road.Right), 0.02f, "wheel speeds");
     }
 
     [Fact]
@@ -437,7 +452,7 @@ public class DifferentialTests
         Run(5);
         foreach (var stand in stands)
         {
-            float left = Spin(stand.Left), right = Spin(stand.Right), input = Spin(stand.Input);
+            float left = Spin(stand.Left), right = Spin(stand.Right), input = stand.HasInputShaft ? Spin(stand.Input) : (left + right) * 2;
             var distance = (simulation.Bodies[stand.Left].Pose.Position - simulation.Bodies[stand.Right].Pose.Position).Length();
             output.WriteLine($"{stand.Name}: left {left}, right {right}, input {input}, distance between wheels {distance}");
             Close(0, left, 0.05f, $"{stand.Name} held wheel");
@@ -445,7 +460,217 @@ public class DifferentialTests
             Assert.True(MathF.Abs(distance - 2) < 0.1f, $"{stand.Name} fell apart");
         }
         Close(10, Spin(stands[0].Right), 0.05f, "the free wheel of the open differential turns twice as fast");
+        for (int i = 0; i < 3; ++i)
+            Close(Spin(stands[i].Right), Spin(stands[i + 3].Right), 0.02f, $"{stands[i + 3].Name} does the same without an input shaft");
         Close(0, Spin(stands[2].Right), 0.05f, "the locked differential stops with the held wheel");
+    }
+
+    [Theory]
+    [InlineData(1f, 1f, 1f, 0.5f)]
+    [InlineData(1f, 3f, 1f, 0.5f)]
+    [InlineData(1f, 40f, 1f, 0.5f)]
+    [InlineData(0.02f, 0.06f, 0.02f, 0.5f)]
+    [InlineData(1f, 2f, 1f, 0.3f)]
+    public void Motor_SplitsItsTorqueWhateverTheLoads(float dragA, float dragB, float inertia, float shareA)
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(inertia), b = rig.Shaft(2 * inertia), housing = rig.Fixed();
+        rig.Drag(a, inertia, dragA);
+        rig.Drag(b, 2 * inertia, dragB);
+        //The target is out of reach, so the motor works at its limit.
+        var differential = rig.Simulation.Solver.Add(a, b, housing, new DifferentialMotor(X, X, 1e6f, new MotorSettings(8, 0)) { TorqueShareA = shareA });
+        rig.Run(20);
+        var torques = DifferentialTorques.ReadMotor(rig.Simulation, differential, Dt / Substeps);
+        Close(8 * shareA, torques.OutputA, 0.001f, "torque A");
+        Close(8 * (1 - shareA), torques.OutputB, 0.001f, "torque B");
+        Close(8 * shareA / dragA, rig.Spin(a, X), 0.005f, "spin A");
+        Close(8 * (1 - shareA) / dragB, rig.Spin(b, X), 0.005f, "spin B");
+    }
+
+    [Theory]
+    [InlineData(10f)]
+    [InlineData(-10f)]
+    public void Motor_HoldsTheAverageSpeed(float target)
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(1), b = rig.Shaft(1), housing = rig.Fixed();
+        rig.Drag(a, 1, 1);
+        rig.Drag(b, 1, 4);
+        var differential = rig.Simulation.Solver.Add(a, b, housing, new DifferentialMotor(X, X, target, new MotorSettings(1000, 0)));
+        rig.Run(10);
+        //Equal torques and an average speed of 10: spinA = 4 * spinB.
+        Close(target * 1.6f, rig.Spin(a, X), 0.002f, "lightly loaded output");
+        Close(target * 0.4f, rig.Spin(b, X), 0.002f, "heavily loaded output");
+        Close(target * 3.2f, DifferentialTorques.ReadMotor(rig.Simulation, differential, Dt / Substeps).InputLoad, 0.002f, "motor torque");
+        //Without torque, the outputs coast independently.
+        rig.Simulation.Solver.ApplyDescription(differential, new DifferentialMotor(X, X, target, new MotorSettings(0, 0)));
+        rig.Run(10);
+        Close(0, rig.Spin(a, X), 0.01f, "coasting output A");
+        Close(0, rig.Spin(b, X), 0.01f, "coasting output B");
+    }
+
+    [Theory]
+    [InlineData(0f, 0.25f, 1e6f)]
+    [InlineData(2f, 0f, 1e6f)]
+    [InlineData(1f, 0.1f, 1e6f)]
+    [InlineData(1f, 0.1f, 3f)]
+    public void Motor_LimitedSlipSendsTheSetTorqueToTheSlowerSide(float preload, float bias, float target)
+    {
+        using var rig = new Rig();
+        BodyHandle spinning = rig.Shaft(1), held = rig.Fixed(), housing = rig.Fixed();
+        rig.Drag(spinning, 1, 1);
+        var differential = rig.Simulation.Solver.Add(spinning, held, housing, new DifferentialMotor(X, X, target, new MotorSettings(20, 0)) { LockPreload = preload, LockBias = bias });
+        rig.Run(20);
+        var torques = DifferentialTorques.ReadMotor(rig.Simulation, differential, Dt / Substeps);
+        var friction = preload + bias * torques.InputLoad;
+        Close(torques.InputLoad / 2 - friction, torques.OutputA, 0.002f, "spinning side");
+        Close(torques.InputLoad / 2 + friction, torques.OutputB, 0.002f, "held side");
+        Close(torques.OutputA, rig.Spin(spinning, X), 0.005f, "spin");
+        if (target > 100)
+            Close(20, torques.InputLoad, 0.001f, "motor at its limit");
+        else
+            Close(2 * target, rig.Spin(spinning, X), 0.002f, "motor below its limit holds the average speed");
+    }
+
+    [Fact]
+    public void Motor_LockedKeepsOutputsTogether()
+    {
+        using var rig = new Rig();
+        BodyHandle a = rig.Shaft(1), b = rig.Shaft(3), housing = rig.Fixed();
+        rig.Drag(a, 1, 0.1f);
+        rig.Drag(b, 3, 3);
+        rig.Simulation.Solver.Add(a, b, housing, new DifferentialMotor(X, X, 1e6f, new MotorSettings(10, 0)) { LockPreload = float.MaxValue });
+        var largestDifference = 0f;
+        rig.Run(15, () => largestDifference = MathF.Max(largestDifference, MathF.Abs(rig.Spin(a, X) - rig.Spin(b, X))));
+        Close(10 / 3.1f, rig.Spin(a, X), 0.005f, "spin");
+        Assert.True(largestDifference < 0.05f, $"outputs differed by {largestDifference}");
+    }
+
+    [Theory]
+    [InlineData(0f, 0f)]
+    [InlineData(0.1f, 0.2f)]
+    [InlineData(float.MaxValue, 0f)]
+    public void Motor_SidesAreInterchangeableAndHousingTakesTheReaction(float preload, float bias)
+    {
+        (float Loaded, float Free, float Housing) RunScene(bool swap)
+        {
+            using var rig = new Rig();
+            BodyHandle loaded = rig.Shaft(0.5f), free = rig.Shaft(0.5f), housing = rig.Shaft(10);
+            var description = new DifferentialMotor(X, X, 200, new MotorSettings(12, 0)) { LockPreload = preload, LockBias = bias };
+            rig.Simulation.Solver.Add(swap ? free : loaded, swap ? loaded : free, housing, description);
+            float time = 0, outside = 0;
+            rig.Run(3, () =>
+            {
+                time += Dt;
+                var impulse = -20 * MathF.Max(0, MathF.Sin(time * 9)) * Dt;
+                outside += impulse;
+                rig.Simulation.Bodies[loaded].ApplyAngularImpulse(X * impulse);
+            });
+            Close(outside, 0.5f * (rig.Spin(loaded, X) + rig.Spin(free, X)) + 10 * rig.Spin(housing, X), 0.001f, "angular momentum");
+            return (rig.Spin(loaded, X), rig.Spin(free, X), rig.Spin(housing, X));
+        }
+        var normal = RunScene(false);
+        var swapped = RunScene(true);
+        output.WriteLine($"{normal} {swapped}");
+        Close(normal.Loaded, swapped.Loaded, 1e-4f, "loaded side");
+        Close(normal.Free, swapped.Free, 1e-4f, "free side");
+        Close(normal.Housing, swapped.Housing, 1e-4f, "housing");
+    }
+
+    /// <summary>
+    /// Solves one motorized differential with aligned axes and checks the result: both impulses are within their limits, and an impulse only leaves an error behind
+    /// if it is at its limit and pushes in the direction that reduces the error.
+    /// </summary>
+    static bool MotorSolutionIsValid(float inverseInertiaA, float inverseInertiaB, float inverseInertiaHousing, float spinA, float spinB, float shareA, float target,
+        float maximumMotor, float preload, float bias, out string result)
+    {
+        static BodyInertiaWide Wide(float inverseInertia)
+        {
+            var inertia = new BodyInertiaWide();
+            inertia.InverseInertiaTensor.XX = inertia.InverseInertiaTensor.YY = inertia.InverseInertiaTensor.ZZ = new Vector<float>(inverseInertia);
+            return inertia;
+        }
+        Vector3Wide.Broadcast(X, out var axis);
+        QuaternionWide.Broadcast(Quaternion.Identity, out var orientation);
+        Vector3Wide position = default;
+        var prestep = new DifferentialMotorPrestepData
+        {
+            LocalAxisA = axis,
+            LocalAxisB = axis,
+            TorqueShareA = new Vector<float>(shareA),
+            TargetVelocity = new Vector<float>(target),
+            LockPreload = new Vector<float>(preload),
+            LockBias = new Vector<float>(bias),
+            Settings = new MotorSettingsWide { MaximumForce = new Vector<float>(maximumMotor), Damping = new Vector<float>(float.MaxValue) }
+        };
+        BodyVelocityWide a = default, b = default, housing = default;
+        a.Angular.X = new Vector<float>(spinA);
+        b.Angular.X = new Vector<float>(spinB);
+        DifferentialMotorAccumulatedImpulses impulses = default;
+        //With a time step of 1, forces and impulses are the same numbers.
+        DifferentialMotorFunctions.Solve(position, orientation, Wide(inverseInertiaA), position, orientation, Wide(inverseInertiaB), position, orientation, Wide(inverseInertiaHousing),
+            1, 1, ref prestep, ref impulses, ref a, ref b, ref housing);
+        float motor = impulses.Motor[0], locking = impulses.Lock[0];
+        float relativeA = a.Angular.X[0] - housing.Angular.X[0], relativeB = b.Angular.X[0] - housing.Angular.X[0];
+        var motorError = target - (shareA * relativeA + (1 - shareA) * relativeB);
+        var lockError = relativeB - relativeA;
+        var maximumLock = preload + bias * MathF.Abs(motor);
+        var tolerance = 1e-3f * (1 + MathF.Abs(target) + MathF.Abs(spinA) + MathF.Abs(spinB) + (inverseInertiaA + inverseInertiaB + inverseInertiaHousing) * (MathF.Abs(motor) + MathF.Abs(locking)));
+        static bool RowIsValid(float impulse, float limit, float error, float tolerance) =>
+            MathF.Abs(impulse) <= limit * 1.0001f + 1e-6f && (MathF.Abs(error) <= tolerance || (MathF.Abs(impulse) >= limit * 0.9999f - 1e-6f && impulse * error >= 0));
+        result = $"motor {motor} of {maximumMotor}, error {motorError}; lock {locking} of {maximumLock}, error {lockError}";
+        return RowIsValid(motor, maximumMotor, motorError, tolerance) && RowIsValid(locking, maximumLock, lockError, tolerance);
+    }
+
+    [Fact]
+    public void Motor_NeverPushesAwayFromItsTarget()
+    {
+        //Friction depends on the motor. Cutting the motor to its limit also cuts the friction, and the motor may then have to push the other way.
+        var valid = MotorSolutionIsValid(0.2f, 10, 0, -8, 8, 0.8f, -6, 0.4f, 0.4f, 0.4f, out var result);
+        output.WriteLine(result);
+        Assert.True(valid, result);
+
+        var random = new Random(5);
+        float Range(float minimum, float maximum) => minimum + (maximum - minimum) * random.NextSingle();
+        const int count = 200000;
+        int failures = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            float inverseA = MathF.Pow(10, Range(-2, 1)), inverseB = MathF.Pow(10, Range(-2, 1)), inverseHousing = i % 2 == 0 ? 0 : MathF.Pow(10, Range(-3, 0));
+            float spinA = Range(-10, 10), spinB = Range(-10, 10), shareA = i % 3 == 0 ? 0.5f : Range(0, 1), target = Range(-10, 10);
+            float maximum = i % 5 == 0 ? float.MaxValue : MathF.Pow(10, Range(-2, 2)), preload = i % 4 == 0 ? 0 : Range(0, 2), bias = i % 7 == 0 ? 0 : Range(0, 1);
+            if (!MotorSolutionIsValid(inverseA, inverseB, inverseHousing, spinA, spinB, shareA, target, maximum, preload, bias, out result) && failures++ < 5)
+                output.WriteLine($"1/IA {inverseA}, 1/IB {inverseB}, 1/IH {inverseHousing}, spins {spinA} {spinB}, share {shareA}, target {target}, preload {preload}, bias {bias}: {result}");
+        }
+        Assert.True(failures == 0, $"{failures} of {count} random differentials were solved incorrectly");
+    }
+
+    [Fact]
+    public void Motor_MatchesTheFullDifferential()
+    {
+        //A light input shaft behind the same motor has to give the same motion.
+        (float A, float B) RunScene(bool full)
+        {
+            using var rig = new Rig();
+            BodyHandle a = rig.Shaft(1), b = rig.Shaft(1), housing = rig.Fixed();
+            rig.Drag(a, 1, 0.5f);
+            rig.Drag(b, 1, 2);
+            if (full)
+            {
+                var input = rig.Shaft(1e-3f);
+                rig.Torque(input, Z, 2);
+                rig.Simulation.Solver.Add(a, b, input, housing, new Differential(X, X, Z, 4) { LockBias = 0.1f });
+            }
+            else
+                rig.Simulation.Solver.Add(a, b, housing, new DifferentialMotor(X, X, 1e6f, new MotorSettings(8, 0)) { LockBias = 0.1f });
+            rig.Run(1);
+            return (rig.Spin(a, X), rig.Spin(b, X));
+        }
+        var full = RunScene(true);
+        var motor = RunScene(false);
+        output.WriteLine($"full {full}, motor {motor}");
+        Close(full.A, motor.A, 0.01f, "output A");
+        Close(full.B, motor.B, 0.01f, "output B");
     }
 
     [Theory]
