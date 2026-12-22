@@ -15,7 +15,7 @@ namespace Demos.Demos;
 
 /// <summary>
 /// Shows the <see cref="Differential"/> constraint: three driven axles on stands whose wheels can be grabbed and stopped with the mouse, and a rear wheel drive tractor with a visible differential.
-/// A fourth stand uses the simpler <see cref="DifferentialMotor"/>, which has no input shaft.
+/// The upper row of stands uses the simpler <see cref="DifferentialMotor"/>, which has no input shaft, with the same lock settings.
 /// </summary>
 public class DifferentialSandboxDemo : Demo
 {
@@ -32,7 +32,8 @@ public class DifferentialSandboxDemo : Demo
         public ConstraintHandle Differential;
     }
 
-    readonly Stand[] stands = new Stand[4];
+    //The first three stands use Differential, the last three use DifferentialMotor in the same order.
+    readonly Stand[] stands = new Stand[6];
     public ReadOnlySpan<Stand> Stands => stands;
     Tractor tractor;
     DifferentialGears gears;
@@ -50,7 +51,6 @@ public class DifferentialSandboxDemo : Demo
         new[] { "OPEN", "LockPreload = 0, LockBias = 0", "Both wheels always get equal torque.", "Stop one: the other turns twice as fast." },
         new[] { "LIMITED SLIP", "LockPreload = 0.2, LockBias = 0.3", "Friction sends more torque to the slower wheel.", "Stop one: the other still turns, but drags on it." },
         new[] { "LOCKED", "LockPreload = max", "Both wheels are forced to the same speed.", "Stop one: the other stops too." },
-        new[] { "MOTOR, NO INPUT SHAFT", "DifferentialMotor: 5 rad/s, torque 8", "Open: same behavior, two bodies and a motor setting.", "Stop one: the other turns twice as fast." },
     };
     static readonly (float Preload, float Bias)[] lockSettings = { (0, 0), (0.2f, 0.3f), (float.MaxValue, 0) };
 
@@ -111,11 +111,12 @@ public class DifferentialSandboxDemo : Demo
 
         for (int i = 0; i < lockNames.Length; ++i)
         {
-            stands[i] = AddStand(lockNames[i], new Vector3(i * 5 - 10.5f, 2.5f, 0), true, lockSettings[i].Preload, lockSettings[i].Bias);
+            var (preload, bias) = lockSettings[i];
+            stands[i] = AddStand(lockNames[i], new Vector3(i * 5 - 8, 2.5f, 0), true, preload, bias);
+            stands[i + 3] = AddStand($"motor, {lockNames[i]}", new Vector3(i * 5 - 8, 6.8f, 0), false, preload, bias);
         }
-        stands[3] = AddStand("motor, no input shaft", new Vector3(4.5f, 2.5f, 0), false);
         //The tractor stands with its back to the camera, so the differential is in view.
-        tractor = Tractor.Create(Simulation, BufferPool, properties, new RigidPose(new Vector3(8.5f, Tractor.RideHeight, 3), QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, MathF.PI)));
+        tractor = Tractor.Create(Simulation, BufferPool, properties, new RigidPose(new Vector3(7, Tractor.RideHeight, 3), QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, MathF.PI)));
         gears = new DifferentialGears(BufferPool);
         Simulation.Statics.Add(new StaticDescription(new Vector3(0, -0.5f, 0), Simulation.Shapes.Add(new Box(2000, 1, 2000))));
     }
@@ -194,7 +195,7 @@ public class DifferentialSandboxDemo : Demo
     {
         //Demo.Update takes timesteps of 1/144 of a second.
         var substepDuration = 1f / (144 * Simulation.Solver.SubstepCount);
-        var y = renderer.Surface.Resolution.Y - 210f;
+        var y = renderer.Surface.Resolution.Y - 250f;
         void Line(string line)
         {
             renderer.TextBatcher.Write(text.Clear().Append(line), new Vector2(20, y), 16, Vector3.One, font);
@@ -207,7 +208,8 @@ public class DifferentialSandboxDemo : Demo
         for (int i = 0; i < stands.Length; ++i)
         {
             var stand = stands[i];
-            DrawLabel(renderer, camera, text, font, Simulation.Bodies[stand.Left].Pose.Position + new Vector3(1, 1.3f, 0), 0.19f, new Vector3(1, 0.8f, 0.2f), lockLabels[i]);
+            DrawLabel(renderer, camera, text, font, Simulation.Bodies[stand.Left].Pose.Position + new Vector3(1, 1.3f, 0), 0.19f, new Vector3(1, 0.8f, 0.2f),
+                stand.HasInputShaft ? lockLabels[i] : new[] { $"MOTOR, {lockLabels[i - 3][0]}", "No input shaft. " + lockLabels[i - 3][1], lockLabels[i - 3][2], lockLabels[i - 3][3] });
             var torques = stand.HasInputShaft ? DifferentialTorques.Read(Simulation, stand.Differential, substepDuration) : DifferentialTorques.ReadMotor(Simulation, stand.Differential, substepDuration);
             var inputText = stand.HasInputShaft ? $", input {GetSpin(stand.Input):0.0}" : "";
             Line($"{stand.Name}: speed left {GetSpin(stand.Left):0.0}, right {GetSpin(stand.Right):0.0}{inputText}; torque left {torques.OutputA:0.00}, right {torques.OutputB:0.00}, {(stand.HasInputShaft ? "input load" : "motor")} {torques.InputLoad:0.00}");

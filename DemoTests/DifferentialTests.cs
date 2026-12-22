@@ -460,7 +460,8 @@ public class DifferentialTests
             Assert.True(MathF.Abs(distance - 2) < 0.1f, $"{stand.Name} fell apart");
         }
         Close(10, Spin(stands[0].Right), 0.05f, "the free wheel of the open differential turns twice as fast");
-        Close(10, Spin(stands[3].Right), 0.05f, "the motorized differential does the same without an input shaft");
+        for (int i = 0; i < 3; ++i)
+            Close(Spin(stands[i].Right), Spin(stands[i + 3].Right), 0.02f, $"{stands[i + 3].Name} does the same without an input shaft");
         Close(0, Spin(stands[2].Right), 0.05f, "the locked differential stops with the held wheel");
     }
 
