@@ -5,7 +5,7 @@ using BepuUtilities;
 namespace Demos.Demos;
 
 /// <summary>
-/// Torques that a <see cref="Differential"/> applied during the last substep.
+/// Torques that a <see cref="Differential"/> or a <see cref="DifferentialMotor"/> applied during the last substep.
 /// </summary>
 public struct DifferentialTorques
 {
@@ -18,7 +18,7 @@ public struct DifferentialTorques
     /// </summary>
     public float OutputB;
     /// <summary>
-    /// Load on the input shaft: the torque its engine has to overcome.
+    /// Load on the input shaft: the torque its engine has to overcome. For a <see cref="DifferentialMotor"/>, the torque of the motor.
     /// </summary>
     public float InputLoad;
 
@@ -48,6 +48,21 @@ public struct DifferentialTorques
             OutputA = ring * description.TorqueShareA + locking,
             OutputB = ring * (1 - description.TorqueShareA) - locking,
             InputLoad = ring / description.InputRatio
+        };
+    }
+
+    public static DifferentialTorques ReadMotor(Simulation simulation, ConstraintHandle differential, float substepDuration)
+    {
+        simulation.Solver.GetDescription(differential, out DifferentialMotor description);
+        var collector = new ImpulseCollector();
+        simulation.Solver.EnumerateAccumulatedImpulses(differential, ref collector);
+        var motor = collector.Gear / substepDuration;
+        var locking = collector.Lock / substepDuration;
+        return new DifferentialTorques
+        {
+            OutputA = motor * description.TorqueShareA + locking,
+            OutputB = motor * (1 - description.TorqueShareA) - locking,
+            InputLoad = motor
         };
     }
 }

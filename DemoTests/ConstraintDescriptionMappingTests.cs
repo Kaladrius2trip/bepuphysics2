@@ -149,6 +149,7 @@ namespace DemoTests
             Test<CenterDistanceLimit>(pool, random, 2);
             Test<GearConstraint>(pool, random, 2);
             Test<Differential>(pool, random, 4);
+            Test<DifferentialMotor>(pool, random, 3);
 
             pool.Clear();
         }

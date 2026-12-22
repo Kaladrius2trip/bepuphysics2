@@ -203,20 +203,13 @@ namespace BepuPhysics.Constraints
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void ApplyImpulse(in Symmetric3x3Wide inverseInertia, in Vector3Wide angularImpulse, ref Vector3Wide angularVelocity)
-        {
-            Symmetric3x3Wide.TransformWithoutOverlap(angularImpulse, inverseInertia, out var change);
-            Vector3Wide.Add(angularVelocity, change, out angularVelocity);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void ApplyImpulses(in Jacobians jacobians, in BodyInertiaWide inertiaA, in BodyInertiaWide inertiaB, in BodyInertiaWide inertiaInput, in BodyInertiaWide inertiaHousing,
             in Vector<float> gear, in Vector<float> locking, ref BodyVelocityWide wsvA, ref BodyVelocityWide wsvB, ref BodyVelocityWide wsvInput, ref BodyVelocityWide wsvHousing)
         {
-            ApplyImpulse(inertiaA.InverseInertiaTensor, jacobians.GearA * gear + jacobians.LockA * locking, ref wsvA.Angular);
-            ApplyImpulse(inertiaB.InverseInertiaTensor, jacobians.GearB * gear + jacobians.LockB * locking, ref wsvB.Angular);
-            ApplyImpulse(inertiaInput.InverseInertiaTensor, jacobians.GearInput * gear, ref wsvInput.Angular);
-            ApplyImpulse(inertiaHousing.InverseInertiaTensor, jacobians.GearHousing * gear + jacobians.LockHousing * locking, ref wsvHousing.Angular);
+            DifferentialRows.ApplyImpulse(inertiaA.InverseInertiaTensor, jacobians.GearA * gear + jacobians.LockA * locking, ref wsvA.Angular);
+            DifferentialRows.ApplyImpulse(inertiaB.InverseInertiaTensor, jacobians.GearB * gear + jacobians.LockB * locking, ref wsvB.Angular);
+            DifferentialRows.ApplyImpulse(inertiaInput.InverseInertiaTensor, jacobians.GearInput * gear, ref wsvInput.Angular);
+            DifferentialRows.ApplyImpulse(inertiaHousing.InverseInertiaTensor, jacobians.GearHousing * gear + jacobians.LockHousing * locking, ref wsvHousing.Angular);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -252,24 +245,6 @@ namespace BepuPhysics.Constraints
             ApplyImpulses(jacobians, inertiaA, inertiaB, inertiaC, inertiaD, accumulatedImpulses.Gear, accumulatedImpulses.Lock, ref wsvA, ref wsvB, ref wsvC, ref wsvD);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void AccumulateRows(in Symmetric3x3Wide inverseInertia, in Vector3Wide gear, in Vector3Wide locking, in Vector3Wide angularVelocity,
-            ref Vector<float> gearGear, ref Vector<float> gearLock, ref Vector<float> lockLock, ref Vector<float> gearVelocity, ref Vector<float> lockVelocity)
-        {
-            Symmetric3x3Wide.TransformWithoutOverlap(gear, inverseInertia, out var gearInverseInertia);
-            Symmetric3x3Wide.TransformWithoutOverlap(locking, inverseInertia, out var lockInverseInertia);
-            Vector3Wide.Dot(gearInverseInertia, gear, out var gg);
-            Vector3Wide.Dot(gearInverseInertia, locking, out var gl);
-            Vector3Wide.Dot(lockInverseInertia, locking, out var ll);
-            Vector3Wide.Dot(gear, angularVelocity, out var gv);
-            Vector3Wide.Dot(locking, angularVelocity, out var lv);
-            gearGear += gg;
-            gearLock += gl;
-            lockLock += ll;
-            gearVelocity += gv;
-            lockVelocity += lv;
-        }
-
         public static void Solve(
             in Vector3Wide positionA, in QuaternionWide orientationA, in BodyInertiaWide inertiaA,
             in Vector3Wide positionB, in QuaternionWide orientationB, in BodyInertiaWide inertiaB,
@@ -284,41 +259,18 @@ namespace BepuPhysics.Constraints
             //Build the 2x2 system J * M^-1 * JT along with the current velocity error of both rows.
             Vector<float> gearGear = default, gearLock = default, lockLock = default, gearVelocity = default, lockVelocity = default;
             Vector3Wide noLock = default;
-            AccumulateRows(inertiaA.InverseInertiaTensor, jacobians.GearA, jacobians.LockA, wsvA.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
-            AccumulateRows(inertiaB.InverseInertiaTensor, jacobians.GearB, jacobians.LockB, wsvB.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
-            AccumulateRows(inertiaC.InverseInertiaTensor, jacobians.GearInput, noLock, wsvC.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
-            AccumulateRows(inertiaD.InverseInertiaTensor, jacobians.GearHousing, jacobians.LockHousing, wsvD.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
+            DifferentialRows.Accumulate(inertiaA.InverseInertiaTensor, jacobians.GearA, jacobians.LockA, wsvA.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
+            DifferentialRows.Accumulate(inertiaB.InverseInertiaTensor, jacobians.GearB, jacobians.LockB, wsvB.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
+            DifferentialRows.Accumulate(inertiaC.InverseInertiaTensor, jacobians.GearInput, noLock, wsvC.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
+            DifferentialRows.Accumulate(inertiaD.InverseInertiaTensor, jacobians.GearHousing, jacobians.LockHousing, wsvD.Angular, ref gearGear, ref gearLock, ref lockLock, ref gearVelocity, ref lockVelocity);
 
             //Solve for the total impulses rather than for a correction: the friction limit applies to the totals.
             //Only the gear row is a spring. Its softness increases the diagonal: effectiveMass * effectiveMassCFMScale = effectiveMassCFMScale / gearGear.
             SpringSettingsWide.ComputeSpringiness(prestep.SpringSettings, dt, out var positionErrorToVelocity, out var effectiveMassCFMScale, out _);
             var gearTarget = gearGear * accumulatedImpulses.Gear + gearLock * accumulatedImpulses.Lock - gearVelocity - prestep.PhaseError * positionErrorToVelocity;
             var lockTarget = gearLock * accumulatedImpulses.Gear + lockLock * accumulatedImpulses.Lock - lockVelocity;
-            //If every body on a row is immovable, no impulse can do anything about it.
-            var minimum = new Vector<float>(1e-18f);
-            var gearMass = Vector.ConditionalSelect(Vector.GreaterThan(gearGear, minimum), effectiveMassCFMScale / gearGear, Vector<float>.Zero);
-            //Eliminate the gear row to get the lock impulse that would hold both rows at once.
-            var lockComplement = lockLock - gearLock * gearLock * gearMass;
-            var stickingLock = Vector.ConditionalSelect(
-                Vector.GreaterThan(lockComplement, Vector.Max(minimum, lockLock * new Vector<float>(1e-6f))),
-                (lockTarget - gearLock * gearMass * gearTarget) / lockComplement, Vector<float>.Zero);
-
-            var stickingGear = (gearTarget - gearLock * stickingLock) * gearMass;
-
-            //If friction can't supply that much, the outputs slide and the lock impulse sits exactly at its limit, |locking| = preload + bias * |gear|.
-            //The gear impulse in turn depends on the lock impulse, so solve both equations together. The signs are known: friction still opposes the same sliding direction.
             var preload = prestep.LockPreload * new Vector<float>(dt);
-            var direction = Vector.ConditionalSelect(Vector.LessThan(stickingLock, Vector<float>.Zero), new Vector<float>(-1f), Vector<float>.One);
-            var gearPerLock = -gearLock * gearMass * direction;
-            var gearWithPreload = gearTarget * gearMass + gearPerLock * preload;
-            var gearDirection = Vector.ConditionalSelect(Vector.LessThan(gearWithPreload, Vector<float>.Zero), new Vector<float>(-1f), Vector<float>.One);
-            //The lower bound only matters for extremely strong bias on very uneven inertias, where friction would lock up by itself.
-            var slidingGear = gearWithPreload / Vector.Max(new Vector<float>(0.1f), Vector<float>.One - gearPerLock * prestep.LockBias * gearDirection);
-            var slidingLock = direction * (preload + prestep.LockBias * Vector.Abs(slidingGear));
-
-            var isSticking = Vector.LessThanOrEqual(Vector.Abs(stickingLock), preload + prestep.LockBias * Vector.Abs(stickingGear));
-            var gear = Vector.ConditionalSelect(isSticking, stickingGear, slidingGear);
-            var locking = Vector.ConditionalSelect(isSticking, stickingLock, slidingLock);
+            DifferentialRows.Solve(gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, preload, prestep.LockBias, out var gear, out var locking);
 
             var gearChange = gear - accumulatedImpulses.Gear;
             var lockChange = locking - accumulatedImpulses.Lock;
