@@ -24,7 +24,8 @@ namespace BepuPhysics.CollisionDetection.SweepTasks
             BoundingBoxHelpers.GetLocalBoundingBoxForSweep(ref shapeA, orientationA, velocityA, offsetB, orientationB, velocityB, maximumT, out var sweep, out var min, out var max);
             
             overlaps = default;
-            compoundB.FindLocalOverlaps<ChildOverlapsCollection>(min, max, sweep, maximumT, pool, shapes, Unsafe.AsPointer(ref overlaps));
+            //The sweep already covers the whole duration, so it must not be scaled by maximumT again.
+            compoundB.FindLocalOverlaps<ChildOverlapsCollection>(min, max, sweep, 1, pool, shapes, Unsafe.AsPointer(ref overlaps));
         }
     }
 }
