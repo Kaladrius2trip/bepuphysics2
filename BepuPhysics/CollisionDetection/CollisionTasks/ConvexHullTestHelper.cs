@@ -30,9 +30,12 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             //Callers project contacts along the normal onto the face, so they divide by the dot product of both normals.
             //The closest point can lie on such a face's plane, for example on the top face of two hulls that stand next to each other at the same height.
             var minimumFaceDot = new Vector<float>(1e-2f);
-            var ineligibleError = new Vector<float>(float.MaxValue);
-            var bestPlaneErrorBundle = Vector.ConditionalSelect(
-                Vector.GreaterThan(bestFaceDotBundle, minimumFaceDot), Vector.Abs(closestOnHullDot - boundingPlaneBundle.Offset), ineligibleError);
+            //The dummy data beyond the actual face count has an error of float.MaxValue. It must stay worse than every actual face:
+            //extremely thin hulls can lack faces, so it's possible that no face is eligible.
+            var ineligibleError = new Vector<float>(float.MaxValue * 0.5f);
+            var bestPlaneErrorBundle = Vector.Abs(closestOnHullDot - boundingPlaneBundle.Offset);
+            bestPlaneErrorBundle = Vector.ConditionalSelect(
+                Vector.GreaterThan(bestFaceDotBundle, minimumFaceDot), bestPlaneErrorBundle, Vector.Max(bestPlaneErrorBundle, ineligibleError));
             var bestIndices = slotOffsetIndices;
             for (int i = 1; i < hull.BoundingPlanes.Length; ++i)
             {
@@ -42,8 +45,9 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                 boundingPlaneBundle = ref hull.BoundingPlanes[i];
                 Vector3Wide.Dot(boundingPlaneBundle.Normal, slotLocalNormalBundle, out var dot);
                 Vector3Wide.Dot(boundingPlaneBundle.Normal, slotClosestOnHull, out closestOnHullDot);
-                var candidateError = Vector.ConditionalSelect(
-                    Vector.GreaterThan(dot, minimumFaceDot), Vector.Abs(closestOnHullDot - boundingPlaneBundle.Offset), ineligibleError);
+                var candidateError = Vector.Abs(closestOnHullDot - boundingPlaneBundle.Offset);
+                candidateError = Vector.ConditionalSelect(
+                    Vector.GreaterThan(dot, minimumFaceDot), candidateError, Vector.Max(candidateError, ineligibleError));
                 var errorImprovement = bestPlaneErrorBundle - candidateError;
                 var useCandidate = Vector.BitwiseOr(
                     //If the plane error improvement is significant, use it.
