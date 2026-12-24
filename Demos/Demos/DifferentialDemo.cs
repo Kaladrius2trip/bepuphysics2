@@ -92,9 +92,9 @@ public class DifferentialDemo : Demo
         Drive(lockedCarrier);
         if (input != null && input.IsDown(OpenTK.Input.Key.B))
         {
-            Brake(openRight, dt);
-            Brake(lsdRight, dt);
-            Brake(lockedRight, dt);
+            Brake(openRight, TimestepDuration);
+            Brake(lsdRight, TimestepDuration);
+            Brake(lockedRight, TimestepDuration);
         }
         base.Update(window, camera, input, dt);
     }
