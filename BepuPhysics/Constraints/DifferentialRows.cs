@@ -54,9 +54,11 @@ namespace BepuPhysics.Constraints
             var lockComplement = lockLock - gearLock * gearLock * gearMass;
             //When only one output can move, both rows act on the same body and the complement vanishes. The lower bound keeps the direction of sliding in that case,
             //so friction still works against a perfectly stiff gear row instead of disappearing.
+            //It must not be larger than the bound that isSingular uses below: a lock impulse that was divided by it is too small, and would let the outputs slip even though friction could hold them.
+            var singularity = lockLock * new Vector<float>(1e-6f);
             var stickingLock = Vector.ConditionalSelect(
                 Vector.GreaterThan(lockLock, minimum),
-                (lockTarget - gearLock * gearMass * gearTarget) / Vector.Max(lockComplement, lockLock * new Vector<float>(1e-4f)), Vector<float>.Zero);
+                (lockTarget - gearLock * gearMass * gearTarget) / Vector.Max(lockComplement, singularity), Vector<float>.Zero);
 
             var stickingGear = (gearTarget - gearLock * stickingLock) * gearMass;
 
@@ -87,9 +89,12 @@ namespace BepuPhysics.Constraints
             //so the lower bounds used above do not give a solution: at least one of the rows has to be at its limit.
             var wantedByLock = Vector.ConditionalSelect(Vector.GreaterThan(lockLock, minimum), gearLock * lockTarget / lockLock, gearTarget);
             var isContradictory = Vector.GreaterThan(Vector.Abs(gearTarget - wantedByLock), new Vector<float>(1e-5f) * (Vector.Abs(gearTarget) + Vector.Abs(wantedByLock)));
-            var isSingular = Vector.BitwiseAnd(Vector.GreaterThan(gearMass, Vector<float>.Zero), Vector.LessThanOrEqual(lockComplement, lockLock * new Vector<float>(1e-6f)));
+            var isSingular = Vector.BitwiseAnd(Vector.GreaterThan(gearMass, Vector<float>.Zero), Vector.LessThanOrEqual(lockComplement, singularity));
             var hasNoSolution = Vector.BitwiseAnd(isSingular, isContradictory);
-            error = Vector.ConditionalSelect(hasNoSolution, new Vector<float>(float.MaxValue), error);
+            //The bounded result then has to satisfy at least the lock, so that the outputs don't slip and only the gear row falls short.
+            locking = Vector.ConditionalSelect(hasNoSolution, limitedLock, locking);
+            //The large impulses hide the disagreement in the error above, so state it directly. Combinations that are even further off must not replace the bounded result.
+            error = Vector.ConditionalSelect(hasNoSolution, effectiveMassCFMScale * Vector.Abs(gearTarget - wantedByLock), error);
             isWrong = Vector.BitwiseOr(isWrong, hasNoSolution);
             if (Vector.LessThanAny(isWrong, Vector<int>.Zero))
                 SolveSliding(isWrong, error, gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, maximumGear, preload, lockBias, ref gear, ref locking);

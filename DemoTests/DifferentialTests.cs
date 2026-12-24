@@ -441,6 +441,38 @@ public class DifferentialTests
         Assert.Equal(0, failures);
     }
 
+    /// <summary>
+    /// If one output is much heavier than the other, both rows of the block nearly control the same motion. The lock still has to hold the outputs together.
+    /// </summary>
+    [Theory]
+    [InlineData(1e-2f)]
+    [InlineData(1e-3f)]
+    [InlineData(1e-4f)]
+    [InlineData(1e-5f)]
+    [InlineData(2e-6f)]
+    [InlineData(1e-7f)]
+    public void Motor_LockHoldsVeryDifferentOutputsTogether(float inverseInertiaB)
+    {
+        foreach (var (inverseA, inverseB) in new[] { (1f, inverseInertiaB), (inverseInertiaB, 1f) })
+        {
+            foreach (var maximumMotor in new[] { 1e6f, 1e9f })
+            {
+                using var rig = new ShaftRig(1);
+                BodyHandle a = rig.Shaft(1 / inverseA), b = rig.Shaft(1 / inverseB);
+                rig.Simulation.Solver.Add(a, b, rig.Fixed(), new DifferentialMotor(X, X, 1, new MotorSettings(maximumMotor / Dt, 0)) { LockPreload = 1e8f / Dt });
+                rig.Run(Dt);
+                float spinA = rig.Spin(a, X), spinB = rig.Spin(b, X);
+                output.WriteLine($"1/I {inverseA} and {inverseB}, motor {maximumMotor}: {spinA}, {spinB}");
+                //With impulses in the millions, a float can't resolve the speed of the light output any better than this.
+                Assert.InRange(MathF.Abs(spinA - spinB), 0, inverseInertiaB < 1e-6f ? 0.15f : 0.05f);
+                Assert.InRange(spinA, 0, 1.05f);
+                //The motor is strong enough to reach its speed in a single timestep, unless the shaft is too heavy.
+                if (inverseInertiaB >= 1e-5f)
+                    Assert.InRange(spinA, 0.95f, 1.05f);
+            }
+        }
+    }
+
     [Fact]
     public void Motor_NeverPushesAwayFromItsTarget()
     {
