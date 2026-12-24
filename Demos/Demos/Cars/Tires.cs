@@ -76,9 +76,9 @@ public sealed unsafe class Tires : IDisposable
     /// </summary>
     const float MaximumHollowAngle = 0.55f;
     /// <summary>
-    /// Sine of the angle between the axle and the pressure on a sidewall, from which its force starts to point at the axle like that of the tread and from which it does so completely.
+    /// Sine of the angle between an edge and the motion of the turning tread, from which the force on the edge starts to depend on its direction and from which it does so completely. Something parallel to the tread can't turn the wheel.
     /// </summary>
-    const float SmallestRadialSine = 0.2f, LargestRadialSine = 0.5f;
+    const float SmallestEdgeSine = 0.2f, LargestEdgeSine = 0.5f;
 
     [InlineArray(4)]
     struct Offsets
@@ -1008,7 +1008,7 @@ public sealed unsafe class Tires : IDisposable
             AddTreadColumn(followed, followedRadial, followedAlong, followedArea);
 
         if (cells.Count > 0)
-            CreatePatches(tire, report, relativeVelocity, stride, lanes, axis, otherPose.Position - center, otherPose.Orientation, cells);
+            CreatePatches(tire, report, new Target { Shapes = shapes, ShapeIndex = shapeIndex, Pose = otherPose, WheelCenter = center, Pool = pool }, relativeVelocity, stride, lanes, axis, otherPose.Position - center, otherPose.Orientation, cells);
     }
 
     static float SmoothStep(float x)
@@ -1042,38 +1042,81 @@ public sealed unsafe class Tires : IDisposable
     static float GetPressure(in Cell cell, float depth) => cell.Stiffness * MathF.Max(0, depth);
 
     /// <summary>
-    /// Outline of what makes a dent, seen along the axle: the outermost two of its faces and the edge between them.
+    /// Outline of what makes a dent, seen along its edge in the plane of the wheel: the outermost two of its faces and the edge between them.
     /// </summary>
     ref struct Outline
     {
-        Vector3 inward, sideways;
-        Vector2 normalA, normalB, edge;
+        ReadOnlySpan<Cell> cells;
+        int group;
+        Hit other;
+        Vector3 inward, sideways, axis, center, normal, shear;
+        float range;
+        Vector2 normalA, normalB, corner;
         float angleA, angleB, supportA, supportB;
-        bool isEmpty, hasEdge;
+        bool isEmpty, hasCorner;
 
-        readonly Vector2 Project(Vector3 v) => new(Vector3.Dot(v, inward), Vector3.Dot(v, sideways));
-
-        public static Outline Create(ReadOnlySpan<Cell> cells, int group, Vector3 outward, Vector3 sideways)
+        /// <summary>
+        /// Moves something along the edge into the plane of the wheel. This makes no difference to the edge, even if it is oblique to the axle.
+        /// </summary>
+        readonly Vector2 Project(Vector3 v)
         {
+            v += shear * Vector3.Dot(v, axis);
+            return new(Vector3.Dot(v, inward), Vector3.Dot(v, sideways));
+        }
+
+        //The other face of an edge may belong to another patch. Faces that look at each other, like those of a groove, don't make an edge.
+        readonly bool Contains(in Cell cell) => cell.Group == group ||
+            range > 0 && Vector3.DistanceSquared(cell.Offset, center) < range * range &&
+            Vector3.Dot(cell.Offset - center, normal) < 0.01f * range && Vector3.Dot(center - cell.Offset, cell.Normal) < 0.01f * range;
+
+        void AddNormal(Vector3 faceNormal)
+        {
+            //The normal of the line in which the face cuts the plane of the wheel, which doesn't depend on the shear.
+            var projected = new Vector2(Vector3.Dot(faceNormal, inward), Vector3.Dot(faceNormal, sideways));
+            //A side face has no direction in this plane.
+            if (projected.LengthSquared() < 0.1f)
+                return;
+            var angle = MathF.Atan2(projected.Y, projected.X);
+            angleA = MathF.Min(angleA, angle);
+            angleB = MathF.Max(angleB, angle);
+        }
+
+        void AddPoint(Vector3 point)
+        {
+            var offset = Project(point);
+            supportA = MathF.Max(supportA, Vector2.Dot(offset, normalA));
+            supportB = MathF.Max(supportB, Vector2.Dot(offset, normalB));
+        }
+
+        /// <param name="edge">Direction of the edge, or zero if there is none.</param>
+        /// <param name="other">A point on the other face of the edge if no column reaches it. Its weight is zero if there is none.</param>
+        public static Outline Create(ReadOnlySpan<Cell> cells, int group, Vector3 axis, Vector3 outward, Vector3 center, Vector3 normal, Vector3 edge, float range, in Hit other)
+        {
+            var alongAxis = Vector3.Dot(edge, axis);
             Outline outline = default;
+            outline.cells = cells;
+            outline.group = group;
+            outline.other = other;
             outline.inward = -outward;
-            outline.sideways = sideways;
+            outline.sideways = Vector3.Cross(axis, outward);
+            outline.axis = axis;
+            outline.center = center;
+            outline.normal = normal;
+            outline.range = edge == default ? 0 : range;
+            //An edge that is almost parallel to the plane of the wheel never cuts it.
+            outline.shear = edge * (-alongAxis / MathF.Max(alongAxis * alongAxis, 0.04f));
             outline.angleA = float.MaxValue;
             outline.angleB = float.MinValue;
             Vector3 previous = default;
             foreach (ref readonly var cell in cells)
             {
-                if (cell.Group != group || cell.Normal == previous)
+                if (cell.Normal == previous || !outline.Contains(cell))
                     continue;
                 previous = cell.Normal;
-                var normal = outline.Project(cell.Normal);
-                //A side face has no direction in this plane.
-                if (normal.LengthSquared() < 0.1f)
-                    continue;
-                var angle = MathF.Atan2(normal.Y, normal.X);
-                outline.angleA = MathF.Min(outline.angleA, angle);
-                outline.angleB = MathF.Max(outline.angleB, angle);
+                outline.AddNormal(cell.Normal);
             }
+            if (other.Weight > 0)
+                outline.AddNormal(other.Normal);
             if (outline.angleA > outline.angleB)
             {
                 outline.isEmpty = true;
@@ -1084,36 +1127,24 @@ public sealed unsafe class Tires : IDisposable
             outline.supportA = outline.supportB = float.MinValue;
             foreach (ref readonly var cell in cells)
             {
-                if (cell.Group != group)
-                    continue;
-                var offset = outline.Project(cell.Offset);
-                outline.supportA = MathF.Max(outline.supportA, Vector2.Dot(offset, outline.normalA));
-                outline.supportB = MathF.Max(outline.supportB, Vector2.Dot(offset, outline.normalB));
+                if (outline.Contains(cell))
+                    outline.AddPoint(cell.Offset);
             }
+            if (other.Weight > 0)
+                outline.AddPoint(other.Offset);
             var determinant = outline.normalA.X * outline.normalB.Y - outline.normalA.Y * outline.normalB.X;
-            outline.hasEdge = MathF.Abs(determinant) > 0.02f;
-            if (outline.hasEdge)
-                outline.edge = new Vector2(outline.supportA * outline.normalB.Y - outline.supportB * outline.normalA.Y, outline.supportB * outline.normalA.X - outline.supportA * outline.normalB.X) / determinant;
+            outline.hasCorner = MathF.Abs(determinant) > 0.02f;
+            if (outline.hasCorner)
+                outline.corner = new Vector2(outline.supportA * outline.normalB.Y - outline.supportB * outline.normalA.Y, outline.supportB * outline.normalA.X - outline.supportA * outline.normalB.X) / determinant;
             return outline;
-        }
-
-        /// <summary>
-        /// Gets by which angle the direction to the axle has to turn so that it lies between the normals of the faces, except for what is beyond the tolerance.
-        /// </summary>
-        public readonly float GetAngleBeyondNormals(float tolerance)
-        {
-            if (isEmpty)
-                return 0;
-            var angle = Math.Clamp(0, angleA, angleB);
-            return Math.Clamp(angle, -tolerance, tolerance);
         }
 
         //Distance between the outline and the axle after the axle has moved.
         readonly float GetDistance(Vector2 motion)
         {
-            if (hasEdge)
+            if (hasCorner)
             {
-                var toAxle = motion - edge;
+                var toAxle = motion - corner;
                 var angle = MathF.Atan2(toAxle.Y, toAxle.X);
                 if (angle >= angleA && angle <= angleB)
                     return toAxle.Length();
@@ -1122,35 +1153,42 @@ public sealed unsafe class Tires : IDisposable
         }
 
         /// <summary>
-        /// Gets how much closer the axle comes to the outline within a timestep if nothing stops it.
+        /// Gets the speed along the normal of the force at which the wheel moves past the outline instead of into it.
         /// </summary>
-        public readonly float GetApproach(ReadOnlySpan<Cell> cells, int group, Vector3 velocity, float dt)
+        public readonly float GetPassingSpeed(Vector3 forceNormal, Vector3 velocity, float dt)
         {
             if (isEmpty)
-                return MathF.Max(0, -Vector3.Dot(velocity, inward) * dt);
-            var motion = Project(velocity) * dt;
+                return 0;
+            var planarNormal = new Vector2(Vector3.Dot(forceNormal, inward), Vector3.Dot(forceNormal, sideways));
+            var planarVelocity = Project(velocity);
+            var closing = -Vector2.Dot(planarNormal, planarVelocity);
+            if (closing <= 0)
+                return 0;
+            var motion = planarVelocity * dt;
             var distance = GetDistance(default);
             var closest = GetDistance(motion);
             var lengthSquared = motion.LengthSquared();
-            if (hasEdge && lengthSquared > 0)
-                closest = MathF.Min(closest, GetDistance(motion * Math.Clamp(Vector2.Dot(edge, motion) / lengthSquared, 0, 1)));
-            //On a plane, nothing is closer.
-            if (angleA == angleB)
-                return MathF.Max(0, distance - closest);
-            //Something small can end before its faces meet, but the points that were hit are certainly there.
-            foreach (ref readonly var cell in cells)
+            if (hasCorner)
+                closest = MathF.Min(closest, GetDistance(motion * Math.Clamp(Vector2.Dot(corner, motion) / lengthSquared, 0, 1)));
+            if (angleA != angleB)
             {
-                if (cell.Group != group)
-                    continue;
-                var offset = Project(cell.Offset);
-                var share = lengthSquared > 0 ? Math.Clamp(Vector2.Dot(offset, motion) / lengthSquared, 0, 1) : 0;
-                closest = MathF.Min(closest, (offset - motion * share).Length());
+                //Something small can end before its faces meet, but the points that were hit are certainly there.
+                foreach (ref readonly var cell in cells)
+                {
+                    if (!Contains(cell))
+                        continue;
+                    var offset = Project(cell.Offset);
+                    var share = Math.Clamp(Vector2.Dot(offset, motion) / lengthSquared, 0, 1);
+                    closest = MathF.Min(closest, (offset - motion * share).Length());
+                }
             }
-            return MathF.Max(0, distance - closest);
+            //What comes from the side of the wheel can't roll past it.
+            var length = planarNormal.Length();
+            return SmoothStep((length - 0.2f) / 0.3f) * MathF.Max(0, closing - length * MathF.Max(0, distance - closest) / dt);
         }
     }
 
-    void CreatePatches(Tire tire, in Report report, Vector3 relativeVelocity, int stride, int lanes, Vector3 axis, Vector3 offsetB, Quaternion orientationB, List<Cell> cells)
+    void CreatePatches(Tire tire, in Report report, in Target target, Vector3 relativeVelocity, int stride, int lanes, Vector3 axis, Vector3 offsetB, Quaternion orientationB, List<Cell> cells)
     {
         ref var description = ref tire.Description;
         var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cells);
@@ -1192,7 +1230,7 @@ public sealed unsafe class Tires : IDisposable
                         cell.Group = group;
                 }
             }
-            CreatePatch(tire, report, relativeVelocity, axis, offsetB, orientationB, span, group, isTread, seedNormal);
+            CreatePatch(tire, report, target, relativeVelocity, axis, offsetB, orientationB, span, group, isTread, seedNormal);
         }
     }
 
@@ -1268,7 +1306,113 @@ public sealed unsafe class Tires : IDisposable
         }
     }
 
-    void CreatePatch(Tire tire, in Report report, Vector3 relativeVelocity, Vector3 axis, Vector3 offsetB, Quaternion orientationB, ReadOnlySpan<Cell> cells, int group, bool isTread, Vector3 normal)
+    /// <summary>
+    /// Gets by which angle the direction from the axle has to turn so that it lies between the normals of the faces, and whether there is only one face.
+    /// </summary>
+    static float GetAngleToNormals(ReadOnlySpan<Cell> cells, int group, Vector3 axis, Vector3 outward, out bool isFlat)
+    {
+        var sideways = Vector3.Cross(axis, outward);
+        float smallest = float.MaxValue, largest = float.MinValue;
+        isFlat = true;
+        Vector3 previous = default;
+        foreach (ref readonly var cell in cells)
+        {
+            if (cell.Group != group || cell.Normal == previous)
+                continue;
+            isFlat &= previous == default;
+            previous = cell.Normal;
+            float x = -Vector3.Dot(cell.Normal, outward), y = Vector3.Dot(cell.Normal, sideways);
+            //A side face has no direction in this plane.
+            if (x * x + y * y < 0.1f)
+                continue;
+            var angle = MathF.Atan2(y, x);
+            smallest = MathF.Min(smallest, angle);
+            largest = MathF.Max(largest, angle);
+        }
+        return smallest > largest ? 0 : Math.Clamp(0, smallest, largest);
+    }
+
+    /// <summary>
+    /// Finds the direction of the edge that faces around a point make, if there is one.
+    /// </summary>
+    /// <param name="clarity">One if there is a single edge, down to zero if edges in all directions are equally close, as at a corner.</param>
+    static bool TryGetEdge(ReadOnlySpan<Cell> cells, Vector3 center, Vector3 normal, float range, out Vector3 edge, out float clarity)
+    {
+        edge = default;
+        clarity = 0;
+        //Every edge of the face is perpendicular to its normal. The directions have no sign, so add up their squares.
+        var x = Vector3.Normalize(Vector3.Cross(normal, MathF.Abs(normal.X) < 0.7f ? Vector3.UnitX : Vector3.UnitY));
+        var y = Vector3.Cross(normal, x);
+        float xx = 0, xy = 0, yy = 0;
+        foreach (ref readonly var cell in cells)
+        {
+            var side = Vector3.Cross(cell.Normal, normal);
+            if (side.LengthSquared() < 1e-4f)
+                continue;
+            var weight = cell.Area * cell.Weight * MathF.Max(0, 1 - Vector3.Distance(cell.Offset, center) / range);
+            var along = new Vector2(Vector3.Dot(side, x), Vector3.Dot(side, y));
+            xx += along.X * along.X * weight;
+            xy += along.X * along.Y * weight;
+            yy += along.Y * along.Y * weight;
+        }
+        var sum = xx + yy;
+        if (sum < 1e-12f)
+            return false;
+        var difference = new Vector2(xx - yy, 2 * xy);
+        clarity = difference.Length() / sum;
+        var (sin, cos) = MathF.SinCos(0.5f * MathF.Atan2(difference.Y, difference.X));
+        edge = x * cos + y * sin;
+        return true;
+    }
+
+    /// <summary>
+    /// Finds the direction of an edge if the columns of rubber only reach one of its faces. They would miss the other one if it is almost parallel to them.
+    /// </summary>
+    static bool TryFindEdge(in Target target, Vector3 center, Vector3 normal, Vector3 axis, Vector3 forward, in TireDescription description, out Vector3 edge, out float clarity, out Hit other)
+    {
+        edge = default;
+        clarity = 1;
+        other = default;
+        var torque = Vector3.Dot(normal, forward);
+        //Without an edge, the center of pressure lies where the normal has no torque.
+        if (MathF.Abs(torque) < 0.02f)
+            return false;
+        //The other face takes the torque away, so it is on the side toward which it has to push. Look back at it from there, just below this face.
+        var beyond = forward - normal * torque;
+        var length = beyond.Length();
+        if (length < 0.1f)
+            return false;
+        beyond *= -MathF.Sign(torque) / length;
+        var ray = new RayData { Origin = target.WheelCenter + center + beyond * description.Radius - normal * (0.02f * description.Radius), Direction = -beyond };
+        var handler = new ClosestHit { T = float.MaxValue };
+        var maximumT = description.Radius * 1.5f;
+        target.Shapes.RayTest(target.ShapeIndex, target.Pose, ray, ref maximumT, target.Pool, ref handler);
+        if (handler.T < float.MaxValue)
+            edge = Vector3.Cross(handler.Normal, normal);
+        if (edge.LengthSquared() > 0.04f)
+            other = new Hit { Offset = ray.Origin + ray.Direction * handler.T - target.WheelCenter, Normal = Vector3.Dot(handler.Normal, beyond) < 0 ? -handler.Normal : handler.Normal, Weight = 1 };
+        else
+            edge = axis - normal * Vector3.Dot(axis, normal);
+        length = edge.Length();
+        if (length < 0.1f)
+            return false;
+        edge /= length;
+        return true;
+    }
+
+    /// <summary>
+    /// What a tire touches.
+    /// </summary>
+    readonly struct Target
+    {
+        public required ShapeBatch Shapes { get; init; }
+        public required int ShapeIndex { get; init; }
+        public required RigidPose Pose { get; init; }
+        public required Vector3 WheelCenter { get; init; }
+        public required BufferPool Pool { get; init; }
+    }
+
+    void CreatePatch(Tire tire, in Report report, in Target target, Vector3 relativeVelocity, Vector3 axis, Vector3 offsetB, Quaternion orientationB, ReadOnlySpan<Cell> cells, int group, bool isTread, Vector3 normal)
     {
         ref var description = ref tire.Description;
         var rimDepth = description.Radius - description.RimRadius;
@@ -1308,33 +1452,47 @@ public sealed unsafe class Tires : IDisposable
         //Small things are looked for where they really were, so remember that before the center moves.
         QuaternionEx.TransformWithoutOverlap(center - offsetB, QuaternionEx.Conjugate(orientationB), out var anchor);
 
-        //A round tire looks the same after any turn about its axle, so pressure can't spin it: the force points at the axle, also at an edge, where it is between the normals of both faces.
+        //A round tire looks the same after any turn about its axle, so pressure can't spin it: at an edge, where the force lies between the normals of both faces, it has no torque about the axle.
         var alongAxis = Vector3.Dot(center, axis);
         var outward = center - axis * alongAxis;
         var radius = outward.Length();
         var passing = 0f;
-        //The tread and a sidewall often share the load of an edge. Only together they have no torque about the axle, so both must point there. A wall that touches just the side of the wheel pushes it straight away.
-        var share = isTread ? 1 : SmoothStep((Vector3.Cross(direction, axis).Length() / direction.Length() - SmallestRadialSine) / (LargestRadialSine - SmallestRadialSine));
-        if (share > 0 && radius > 0.05f * description.Radius)
+        normal = direction / direction.Length();
+        if (radius > 0.05f * description.Radius)
         {
-            var exact = direction;
             outward /= radius;
-            var surface = Outline.Create(cells, group, outward, Vector3.Cross(axis, outward));
             //The finite size of the cells moves the center of pressure a little. On a plain surface, only its normal counts.
-            var angle = surface.GetAngleBeyondNormals(CenterTolerance * MathF.Tau / description.Sectors);
+            var angle = Math.Clamp(GetAngleToNormals(cells, group, axis, outward, out var isFlat), -CenterTolerance * MathF.Tau / description.Sectors, CenterTolerance * MathF.Tau / description.Sectors);
             outward = outward * MathF.Cos(angle) - Vector3.Cross(axis, outward) * MathF.Sin(angle);
             if (isTread)
                 center = axis * alongAxis + outward * radius;
-            var inward = -Vector3.Dot(direction, outward);
-            normal = (axis * Vector3.Dot(direction, axis) - outward * inward) * share + exact * (1 - share);
-            var length = normal.Length();
-            if (length < 1e-3f)
-                return;
-            normal /= length;
-            passing = share * MathF.Max(0, inward / length) * MathF.Max(0, Vector3.Dot(outward, relativeVelocity) - surface.GetApproach(cells, group, relativeVelocity, TimestepDuration) / TimestepDuration);
+            var range = 0.5f * description.Radius;
+            var faceNormal = normal;
+            Hit other = default;
+            if (TryGetEdge(cells, center, normal, range, out var edge, out var clarity) || TryFindEdge(target, center, normal, axis, Vector3.Cross(axis, outward), description, out edge, out clarity, out other))
+            {
+                //The faces of an edge may belong to different patches, and only together they have no torque. Remove it from each of them, but keep the force perpendicular to the edge, because nothing can push along an edge.
+                //The edge moves on during the timestep. Use the direction halfway, but not beyond the point where the axle is closest.
+                var motion = relativeVelocity - axis * Vector3.Dot(relativeVelocity, axis);
+                var time = MathF.Min(TimestepDuration, MathF.Max(0, radius * Vector3.Dot(motion, outward) / MathF.Max(1e-12f, motion.LengthSquared())));
+                var turning = Vector3.Cross(axis, Vector3.Normalize(outward * radius - motion * (time * 0.5f)));
+                turning -= edge * Vector3.Dot(turning, edge);
+                var sine = turning.Length();
+                var share = clarity * SmoothStep((sine - SmallestEdgeSine) / (LargestEdgeSine - SmallestEdgeSine));
+                if (share > 0)
+                {
+                    turning /= sine;
+                    direction -= turning * (Vector3.Dot(direction, turning) * share);
+                    var length = direction.Length();
+                    if (length < 1e-3f)
+                        return;
+                    normal = direction / length;
+                }
+            }
+            //Nothing rolls past a plane.
+            if (!isFlat || edge != default)
+                passing = Outline.Create(cells, group, axis, outward, center, faceNormal, edge, range, other).GetPassingSpeed(normal, relativeVelocity, TimestepDuration);
         }
-        else
-            normal = Vector3.Normalize(direction);
 
         TirePatch patch = default;
         patch.Offset = center;

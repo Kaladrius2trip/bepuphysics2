@@ -600,6 +600,42 @@ public class TireTests
     }
 
     /// <summary>
+    /// A smooth straight kerb can only push at right angles to itself, however the wheel is turned.
+    /// </summary>
+    [Theory]
+    [InlineData(0.1f, 0.5f, 0f, 0f, 1.5f)]
+    [InlineData(0.06f, 1.1f, 0f, 0f, 1.5f)]
+    [InlineData(0.1f, 0f, 0.5f, 0f, 20f)]
+    [InlineData(0.06f, 0f, 1f, 0f, 10f)]
+    [InlineData(0.06f, 0.3f, 0.2f, 0.2f, 10f)]
+    [InlineData(0.15f, 0.8f, 0f, 0f, 8f)]
+    public void SmoothKerbsDontPushAlongThemselves(float height, float angle, float steerAngle, float camber, float speed)
+    {
+        foreach (var (dt, substeps) in new[] { (1 / 60f, 8), (1 / 1000f, 4) })
+        {
+            var largest = 0f;
+            for (int i = 0; i < 4; ++i)
+            {
+                using var rig = new Rig(dt, substeps);
+                rig.Ground();
+                var kerb = QuaternionEx.CreateFromAxisAngle(Y, angle);
+                rig.Static(new Box(200, height * 2, 4), new RigidPose(QuaternionEx.Transform(Z, kerb) * 2.5f, kerb));
+                rig.AddWheel(new Vector3(0, Radius - Deflection, i * -0.0217f), friction: 0);
+                Roll(rig, speed, Radius - Deflection);
+                var turn = QuaternionEx.Concatenate(QuaternionEx.CreateFromAxisAngle(Z, camber), QuaternionEx.CreateFromAxisAngle(Y, steerAngle));
+                rig.W.Pose.Orientation = QuaternionEx.Concatenate(rig.W.Pose.Orientation, turn);
+                rig.W.Velocity.Angular = rig.Axle * speed / Radius;
+                rig.Simulation.Solver.ApplyDescription(rig.Hinge, new AngularHinge { LocalHingeAxisA = rig.Axle, LocalHingeAxisB = Y, SpringSettings = new SpringSettings(120, 1) });
+                var along = QuaternionEx.Transform(X, kerb);
+                var start = Vector3.Dot(rig.C.Velocity.Linear, along);
+                rig.Run(1, () => largest = MathF.Max(largest, MathF.Abs(Vector3.Dot(rig.C.Velocity.Linear, along) - start)));
+            }
+            output.WriteLine($"dt {dt:0.0000}: speed along the kerb changes by {largest:0.000} m/s");
+            InRange(0, 0.01f * speed, largest, $"change of the speed along the kerb, dt {dt}");
+        }
+    }
+
+    /// <summary>
     /// A wheel at rest whose axle is past a ledge must fall off it.
     /// </summary>
     [Theory]
