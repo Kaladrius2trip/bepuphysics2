@@ -30,6 +30,7 @@ namespace DemoRenderer.ShapeDrawing
         private readonly MeshCache meshCache;
         private readonly ConstantsBuffer<RasterizedVertexConstants> vertexConstants;
         private readonly StructuredBuffer<MeshInstance> instances;
+        private readonly int instanceAlignment = StructuredBuffer<MeshInstance>.GetRangeAlignment();
 
         public MeshRenderer(MeshCache meshCache, ContentArchive content, int maximumInstancesPerDraw = 2048) : base(
             content.Load<GLSLContent>(@"ShapeDrawing\RenderMeshes.glvs").Source,
@@ -41,11 +42,12 @@ namespace DemoRenderer.ShapeDrawing
             vertexConstants = new ConstantsBuffer<RasterizedVertexConstants>(BufferTarget.UniformBuffer, debugName: $"Mesh Renderer Vertex Constants");
         }
 
+        int Align(int start) => (start + instanceAlignment - 1) / instanceAlignment * instanceAlignment;
+
         public unsafe void Render(Camera camera, Int2 screenResolution, Span<MeshInstance> instances, int start, int count)
         {
             Use();
             vertexConstants.Bind(0);
-            this.instances.Bind(0);
             meshCache.TriangleBuffer.Bind(1);
 
             //Examine the set of instances and batch them into groups using the same mesh data.
@@ -89,19 +91,35 @@ namespace DemoRenderer.ShapeDrawing
             };
             vertexConstants.Update(ref vertexConstantsData);
 
+            //All batches are uploaded at once. One upload per batch would make the driver wait for the previous draw again and again when there are hundreds of different meshes.
+            var totalCount = 0;
             for (int i = 0; i < batches.Count; ++i)
+                totalCount = Align(totalCount) + batches.Values[i].Count;
+            if (totalCount > 0)
             {
-                ref var batch = ref batches.Values[i];
-                var batchVertexCount = batch[0].VertexCount;
-                while (batch.Count > 0)
+                if (totalCount > this.instances.Capacity)
+                    this.instances.SetCapacityWithoutCopy((int)BitOperations.RoundUpToPowerOf2((uint)totalCount));
+                meshCache.Pool.Take<MeshInstance>(totalCount, out var sorted);
+                var batchStart = 0;
+                for (int i = 0; i < batches.Count; ++i)
                 {
-                    var subbatchStart = Math.Max(0, batch.Count - this.instances.Capacity);
-                    var subbatchCount = batch.Count - subbatchStart;
-                    this.instances.Update(new Span<MeshInstance>(batch.Span.Memory + subbatchStart, subbatchCount));
-                    GL.DrawArraysInstanced(PrimitiveType.Triangles, 0, batchVertexCount, subbatchCount);
-                    batch.Count -= subbatchCount;
+                    ref var batch = ref batches.Values[i];
+                    batchStart = Align(batchStart);
+                    batch.Span.CopyTo(0, sorted, batchStart, batch.Count);
+                    batchStart += batch.Count;
                 }
-                batch.Dispose(meshCache.Pool);
+                this.instances.Update(new Span<MeshInstance>(sorted.Memory, totalCount));
+                meshCache.Pool.Return(ref sorted);
+                batchStart = 0;
+                for (int i = 0; i < batches.Count; ++i)
+                {
+                    ref var batch = ref batches.Values[i];
+                    batchStart = Align(batchStart);
+                    this.instances.Bind(0, batchStart, batch.Count);
+                    GL.DrawArraysInstanced(PrimitiveType.Triangles, 0, batch[0].VertexCount, batch.Count);
+                    batchStart += batch.Count;
+                    batch.Dispose(meshCache.Pool);
+                }
             }
             batches.Dispose(meshCache.Pool);
         }
