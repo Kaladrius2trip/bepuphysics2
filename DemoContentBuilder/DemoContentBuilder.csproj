@@ -29,7 +29,7 @@
   </ItemGroup>
 
   <Target Condition="'$(OS)' == 'Unix'" Name="PostBuild" AfterTargets="PostBuildEvent">
-    <Exec Command="ln -sf /usr/lib/libfreetype.so.6 $(TargetDir)/freetype6.so" />
+    <Exec Command="ln -sf `ldconfig -p 2>/dev/null | grep 'libfreetype.so.6 ' | head -1 | sed 's/.*=&gt; //'` $(TargetDir)/freetype6.so" />
   </Target>
 
 </Project>
