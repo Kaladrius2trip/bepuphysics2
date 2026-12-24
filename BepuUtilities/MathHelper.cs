@@ -362,6 +362,39 @@ namespace BepuUtilities
         }
 
         /// <summary>
+        /// Computes an approximation of the signed angle from the +X axis to the vector (x, y), from -pi to pi. The vector does not need to be normalized. Maximum error less than 6e-07.
+        /// </summary>
+        /// <remarks>
+        /// The relative error stays small as the angle approaches zero. Prefer this over <see cref="Acos(Vector{float})"/> when both the cosine and the sine of a small angle are available:
+        /// the cosine of an angle below about 3e-4 radians can't be told apart from the cosine of zero in single precision.
+        /// </remarks>
+        /// <param name="y">Y component of the vector, proportional to the sine of the angle.</param>
+        /// <param name="x">X component of the vector, proportional to the cosine of the angle.</param>
+        /// <returns>Angle of the vector. Zero if the vector has zero length.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector<float> Atan2(Vector<float> y, Vector<float> x)
+        {
+            var absX = Vector.Abs(x);
+            var absY = Vector.Abs(y);
+            var steep = Vector.GreaterThan(absY, absX);
+            var larger = Vector.Max(absX, absY);
+            var ratio = Vector.ConditionalSelect(Vector.Equals(larger, Vector<float>.Zero), Vector<float>.Zero, Vector.Min(absX, absY) / larger);
+            //Polynomial approximation of atan over [0, 1] (Abramowitz and Stegun 4.4.49), use symmetry for the rest.
+            var r2 = ratio * ratio;
+            var polynomial = new Vector<float>(-0.0161657367f) + r2 * new Vector<float>(0.0028662257f);
+            polynomial = new Vector<float>(0.0429096138f) + r2 * polynomial;
+            polynomial = new Vector<float>(-0.0752896400f) + r2 * polynomial;
+            polynomial = new Vector<float>(0.1065626393f) + r2 * polynomial;
+            polynomial = new Vector<float>(-0.1420889944f) + r2 * polynomial;
+            polynomial = new Vector<float>(0.1999355085f) + r2 * polynomial;
+            polynomial = new Vector<float>(-0.3333314528f) + r2 * polynomial;
+            var angle = ratio + ratio * r2 * polynomial;
+            angle = Vector.ConditionalSelect(steep, new Vector<float>(PiOver2) - angle, angle);
+            angle = Vector.ConditionalSelect(Vector.LessThan(x, Vector<float>.Zero), new Vector<float>(Pi) - angle, angle);
+            return Vector.ConditionalSelect(Vector.LessThan(y, Vector<float>.Zero), -angle, angle);
+        }
+
+        /// <summary>
         /// Gets the change in angle from a to b as a signed value from -pi to pi.
         /// </summary>
         /// <param name="a">Source angle.</param>
