@@ -299,6 +299,8 @@ public class SoftTireDemo : Demo
         steering = Math.Clamp(pose.Position.X * 0.4f + forward.X * 1.2f, -0.4f, 0.4f);
     }
 
+    float accumulator;
+
     public override void Update(Window window, Camera camera, Input input, float dt)
     {
         if (input != null)
@@ -359,15 +361,21 @@ public class SoftTireDemo : Demo
             tractor.SetEngine(Simulation, braking ? 0 : drive * (Touring ? 12 : Controls.FullPower ? 100 : 60), braking ? 30 : drive == 0 ? 0.5f : !Touring && Controls.FullPower ? 30 : 10);
             tractor.Steer(Simulation, steering);
         }
-        base.Update(window, camera, input, dt);
+        //Demo.Update takes one longer timestep per frame, no matter how long the frame took.
+        accumulator += dt;
+        while (accumulator >= StepDuration)
+        {
+            accumulator -= StepDuration;
+            Simulation.Timestep(StepDuration, ThreadDispatcher);
+        }
         tractor.UpdateGears(Simulation);
         UpdateSkidMarks();
         if (followTractor)
             camera.Position = Simulation.Bodies[tractor.Body].Pose.Position + new Vector3(0, 0.6f, 0) + camera.Backward * 5;
     }
 
-    //Demo.Update takes timesteps of 1/144 of a second.
-    float SubstepDuration => 1f / (144 * Simulation.Solver.SubstepCount);
+    const float StepDuration = 1 / 144f;
+    float SubstepDuration => StepDuration / Simulation.Solver.SubstepCount;
 
     static float GetSlipSpeed(in TirePatchForces force) => MathF.Sqrt(force.LongitudinalSlipSpeed * force.LongitudinalSlipSpeed + force.LateralSlipSpeed * force.LateralSlipSpeed);
 
