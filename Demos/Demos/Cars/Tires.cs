@@ -29,7 +29,7 @@ public struct TirePatchForces
     public float Longitudinal;
     public float Lateral;
     /// <summary>
-    /// Self aligning torque about the normal, including friction against turning in place.
+    /// Torque of friction against turning in place, about the normal. The self aligning torque of the side force is not included, because that force acts behind <see cref="Offset"/>.
     /// </summary>
     public float Aligning;
     /// <summary>
@@ -625,7 +625,7 @@ public sealed unsafe class Tires : IDisposable
             var slope = Vector3.Dot(hit.Normal, direction);
             if (slope > 0)
             {
-                //Triangles and other shapes may report either side.
+                //Shapes should report the side that the ray comes from. Don't rely on it.
                 hit.Normal = -hit.Normal;
                 slope = -slope;
             }
@@ -1063,6 +1063,7 @@ public sealed unsafe class Tires : IDisposable
 
         patch.DampingTime = description.DampingTime;
         patch.RollingRadius = (center - axis * Vector3.Dot(center, axis)).Length() * tread;
+        patch.Spread = new Vector2(varianceX, varianceY);
         //The variance of a parabolic pressure distribution is a fifth of its squared half length.
         patch.HalfLength = MathF.Min(description.Radius * 0.5f, MathF.Sqrt(5 * varianceX));
         patch.TwistRadius = MathF.Sqrt(varianceX + varianceY) + 0.01f * description.Radius;

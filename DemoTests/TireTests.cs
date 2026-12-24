@@ -213,11 +213,11 @@ public class TireTests
     /// <summary>
     /// Tows the wheel with a given slip, and returns the friction relative to the load.
     /// </summary>
-    static (float Longitudinal, float Lateral, float Aligning, float Normal) MeasureSlip(float speed, float slipRatio, float slipAngle, float load = Load, float friction = 1)
+    static (float Longitudinal, float Lateral, float Aligning, float Normal) MeasureSlip(float speed, float slipRatio, float slipAngle, float load = Load, float friction = 1, TireDescription? tire = null)
     {
         using var rig = new Rig();
         rig.Ground();
-        rig.AddWheel(new Vector3(0, Radius - Deflection, -100), load / Gravity, friction);
+        rig.AddWheel(new Vector3(0, Radius - Deflection, -100), load / Gravity, friction, tire);
         Roll(rig, speed);
         rig.Tow(new Vector3(0, 0, speed));
         rig.Simulation.Solver.ApplyDescription(rig.Hinge, new AngularHinge
@@ -516,23 +516,118 @@ public class TireTests
     }
 
     [Fact]
-    public void ThreadsDontChangeTheResult()
+    public void ThreadsGiveTheSameResultEveryTime()
     {
-        Vector3 RunScene(int threads)
+        //The wheels touch several boxes and each other, so that threads find many pairs per tire.
+        Vector3[] RunScene(int threads)
         {
             using var rig = new Rig(threads: threads);
             rig.Simulation.Deterministic = true;
             rig.Ground();
-            rig.Static(new Box(4, 1, 40), new Vector3(0, -0.42f, 21));
-            for (int i = 0; i < 12; ++i)
+            for (int i = 0; i < 120; ++i)
+                rig.Static(new Box(8, 1, 0.24f), new Vector3(0, -0.46f + i % 3 * 0.01f, i * 0.25f));
+            var wheels = new BodyHandle[96];
+            for (int i = 0; i < wheels.Length; ++i)
             {
-                rig.AddWheel(new Vector3(0, Radius + 0.1f, i * -1.5f));
-                Roll(rig, 6);
+                rig.AddWheel(new Vector3((i % 8 - 3.5f) * 0.5f, Radius + 0.1f, i / 8 * 0.6f));
+                Roll(rig, 6 + i % 5);
+                wheels[i] = rig.Wheel;
             }
-            rig.Run(2);
-            return rig.W.Pose.Position;
+            var touching = 0;
+            rig.Run(2, () =>
+            {
+                foreach (var wheel in wheels)
+                {
+                    var forces = new List<TirePatchForces>();
+                    rig.Tires.GetForces(wheel, rig.SubstepDt, forces);
+                    if (forces.Count > 1)
+                        ++touching;
+                }
+            });
+            Assert.True(touching > 10, "The wheels should touch several things at once.");
+            return Array.ConvertAll(wheels, wheel => rig.Simulation.Bodies[wheel].Pose.Position);
         }
-        Assert.Equal(RunScene(1), RunScene(8));
+        //Without a dispatcher, the engine itself finds pairs in another order, and wheels that hit each other end up elsewhere even as rigid cylinders.
+        var expected = RunScene(8);
+        for (int i = 0; i < 5; ++i)
+            Assert.Equal(expected, RunScene(8));
+    }
+
+    /// <summary>
+    /// The center of pressure under a wide sidewall moves as the wheel rocks. That must not keep the wheel in motion.
+    /// </summary>
+    [Theory]
+    [InlineData(1 / 60f, 8, 4000)]
+    [InlineData(1 / 60f, 8, 200)]
+    [InlineData(1 / 60f, 32, 200)]
+    [InlineData(1 / 144f, 8, 4000)]
+    [InlineData(1 / 240f, 8, 4000)]
+    public void ToppledWheelComesToRest(float dt, int substeps, float load)
+    {
+        using var rig = new Rig(dt, substeps);
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, 0.35f, 0), tire: TireDescription.Create(Radius, Width, load, Deflection));
+        rig.Simulation.Bodies.Remove(rig.Carriage);
+        rig.W.Pose.Orientation = QuaternionEx.CreateFromAxisAngle(Z, 0.6f);
+        rig.Run(5);
+        output.WriteLine($"{rig.W.Pose.Position}, {rig.W.Velocity.Linear}, {rig.W.Velocity.Angular}");
+        Assert.False(rig.W.Awake, "The wheel should sleep.");
+        InRange(0.95f, 1.001f, MathF.Abs(rig.Axle.Y), "direction of the axle");
+        //The same without falling asleep.
+        rig.Simulation.Awakener.AwakenBody(rig.Wheel);
+        rig.W.Activity.SleepThreshold = -1;
+        rig.Run(3);
+        var fastest = 0f;
+        rig.Run(2, () => fastest = MathF.Max(fastest, rig.W.Velocity.Linear.Length() + rig.W.Velocity.Angular.Length() * Radius));
+        InRange(0, 0.005f, fastest, "speed of the resting wheel");
+    }
+
+    /// <summary>
+    /// Without a sliding speed, grip falls to its lower value as soon as the tire slides.
+    /// </summary>
+    [Fact]
+    public void SlidingSpeedCanBeZero()
+    {
+        using var rig = new Rig();
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius, 0), tire: TireDescription.Create(Radius, Width, Load, Deflection) with { SlidingSpeed = 0 });
+        KeepAwake(rig);
+        rig.Run(3);
+        InRange(Radius - 2 * Deflection, Radius, rig.W.Pose.Position.Y, "height");
+        InRange(Load * 0.99f, Load * 1.01f, rig.TotalForce().Y, "load");
+
+        //While it rolls without sliding, it has the same grip as any other tire. Beyond that, it has less.
+        float Side(float slidingSpeed, float slipAngle) =>
+            MathF.Abs(MeasureSlip(15, 0, slipAngle, tire: TireDescription.Create(Radius, Width, Load, Deflection) with { SlidingSpeed = slidingSpeed }).Lateral);
+        foreach (var slipAngle in new[] { 0.02f, 0.05f })
+        {
+            var expected = Side(0.001f, slipAngle);
+            InRange(expected * 0.99f, expected * 1.01f, Side(0, slipAngle), $"side force at a slip angle of {slipAngle}");
+        }
+        InRange(0, Side(3, 0.5f), Side(0, 0.5f), "side force while sliding");
+    }
+
+    /// <summary>
+    /// A round tire can spin and turn about the normal without being compressed. A leaning wheel does both all the time, and that must not cost it energy.
+    /// </summary>
+    [Fact]
+    public void LeaningWheelKeepsItsEnergy()
+    {
+        foreach (var (dt, substeps) in new[] { (1 / 60f, 8), (1 / 60f, 2), (1 / 240f, 8), (1 / 1000f, 1) })
+        {
+            using var rig = new Rig(dt, substeps);
+            rig.Ground();
+            const float lean = 0.9f;
+            rig.AddWheel(new Vector3(0, Radius * MathF.Cos(lean) + Width * 0.5f * MathF.Sin(lean), 0), tire: TireDescription.Create(Radius, Width, Load, Deflection) with { RollingResistance = 0 });
+            rig.Simulation.Bodies.Remove(rig.Carriage);
+            Vector3 axle = new(MathF.Cos(lean), MathF.Sin(lean), 0);
+            QuaternionEx.GetQuaternionBetweenNormalizedVectors(Y, axle, out rig.W.Pose.Orientation);
+            rig.W.Velocity = new BodyVelocity(new Vector3(0, 0, 4), axle * (4 / Radius));
+            var start = Energy(rig);
+            rig.Run(2);
+            output.WriteLine($"dt {dt:0.0000}, {substeps} substeps: {start:0.0} J, then {Energy(rig):0.0} J, axle {rig.Axle}");
+            InRange(0.75f * start, start, Energy(rig), "energy");
+        }
     }
 
     [Fact]

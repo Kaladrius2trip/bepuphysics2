@@ -51,6 +51,14 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public float Compression;
         /// <summary>
+        /// Mean squared distances of the pressure from the center of the patch: along the rolling direction and across it. A wide patch resists tilting.
+        /// </summary>
+        public Vector2 Spread;
+        /// <summary>
+        /// Angles by which the wheel has tilted on the patch since the forces were measured: forward or backward, and about the rolling direction. 0 for a newly measured patch.
+        /// </summary>
+        public Vector2 Tilt;
+        /// <summary>
         /// Duration by which the force curve looks ahead along the current velocity. This is what damps the tire.
         /// </summary>
         public float DampingTime;
@@ -83,7 +91,7 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public float SlidingFriction;
         /// <summary>
-        /// Sliding speed at which half of the difference between full friction and <see cref="SlidingFriction"/> is lost.
+        /// Sliding speed at which half of the difference between full friction and <see cref="SlidingFriction"/> is lost. At 0, all of it is lost as soon as the patch slides.
         /// </summary>
         public float SlidingSpeed;
         /// <summary>
@@ -148,6 +156,8 @@ namespace BepuPhysics.Constraints
         public Vector4Wide Forces;
         public Vector4Wide Stiffnesses;
         public Vector<float> Compression;
+        public Vector2Wide Spread;
+        public Vector2Wide Tilt;
         public Vector<float> DampingTime;
         public Vector<float> RollingRadius;
         public Vector<float> HalfLength;
@@ -180,6 +190,7 @@ namespace BepuPhysics.Constraints
         public Vector<float> Lateral;
         public Vector<float> Twist;
         public Vector<float> Rolling;
+        public Vector2Wide Tilt;
     }
 
     /// <summary>
@@ -357,11 +368,51 @@ namespace BepuPhysics.Constraints
             lateral = Vector.Max(minimum, patch.LateralFriction * loss);
         }
 
+        /// <summary>
+        /// Computes the axes about which tilting compresses one half of the patch and relieves the other. Turning about the axle or the normal does not compress a round tire, so those parts are left out.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void ComputeTiltAxes(in TirePatchWide patch, out Vector3Wide forward, out Vector3Wide sideways)
+        {
+            Vector3Wide.CrossWithoutOverlap(patch.Normal, patch.Longitudinal, out var side);
+            Vector3Wide.Dot(side, patch.Axis, out var sideAlongAxis);
+            //Unless the wheel lies flat, rolling onto the front or rear of the patch is nothing but spin and yaw.
+            var flatness = Vector.Max(Vector<float>.Zero, Vector<float>.One - new Vector<float>(25f) * sideAlongAxis * sideAlongAxis);
+            forward = (side - patch.Axis * sideAlongAxis) * flatness;
+            Vector3Wide.Dot(patch.Longitudinal, patch.Axis, out var longitudinalAlongAxis);
+            sideways = patch.Longitudinal - patch.Axis * longitudinalAlongAxis;
+        }
+
+        /// <summary>
+        /// Solves the torque that a wide patch puts up against tilting. The measured center of pressure holds for the measured pose only: without this,
+        /// a wheel that lies on its side would rock on it like on a spring that always acts one timestep too late.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void SolveTilt(in Vector3Wide axis, in Vector<float> tilt, in Vector<float> spread, in Vector<float> stiffness, in Vector<float> normalImpulse, in Vector<float> lookahead, in Vector<float> dt,
+            in BodyInertiaWide inertiaA, in BodyInertiaWide inertiaB, ref Vector<float> accumulatedImpulse, ref BodyVelocityWide wsvA, ref BodyVelocityWide wsvB)
+        {
+            var response = AngularResponse(axis, inertiaA, inertiaB);
+            Vector3Wide.Dot(axis, wsvA.Angular - wsvB.Angular, out var velocity);
+            var gain = dt * stiffness * spread;
+            var impulse = -gain * (tilt + lookahead * (velocity - response * accumulatedImpulse)) / (Vector<float>.One + gain * lookahead * response);
+            //The center of pressure can't leave the patch. An even pressure reaches sqrt(3) times as far as its root mean square.
+            var maximumImpulse = normalImpulse * Vector.SquareRoot(new Vector<float>(3f) * spread);
+            impulse = Vector.Min(maximumImpulse, Vector.Max(-maximumImpulse, impulse));
+            ApplyAngular(axis, impulse - accumulatedImpulse, inertiaA, inertiaB, ref wsvA, ref wsvB);
+            accumulatedImpulse = impulse;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void UpdateCompression(in Vector<float> dt, in Vector3Wide offsetB, in BodyVelocityWide wsvA, in BodyVelocityWide wsvB, ref TirePatchWide patch)
         {
             var normal = new Row(patch.Normal, patch.Offset, patch.Offset - offsetB);
             patch.Compression -= normal.Velocity(wsvA, wsvB) * dt;
+            ComputeTiltAxes(patch, out var forward, out var sideways);
+            var angularVelocity = wsvA.Angular - wsvB.Angular;
+            Vector3Wide.Dot(forward, angularVelocity, out var forwardVelocity);
+            Vector3Wide.Dot(sideways, angularVelocity, out var sidewaysVelocity);
+            patch.Tilt.X += forwardVelocity * dt;
+            patch.Tilt.Y += sidewaysVelocity * dt;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -385,6 +436,9 @@ namespace BepuPhysics.Constraints
             lateral.Apply(impulses.Lateral, inertiaA, inertiaB, ref wsvA, ref wsvB);
             ApplyAngular(patch.Normal, impulses.Twist, inertiaA, inertiaB, ref wsvA, ref wsvB);
             ApplyAngular(patch.Axis, impulses.Rolling, inertiaA, inertiaB, ref wsvA, ref wsvB);
+            ComputeTiltAxes(patch, out var forward, out var sideways);
+            ApplyAngular(forward, impulses.Tilt.X, inertiaA, inertiaB, ref wsvA, ref wsvB);
+            ApplyAngular(sideways, impulses.Tilt.Y, inertiaA, inertiaB, ref wsvA, ref wsvB);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -419,6 +473,16 @@ namespace BepuPhysics.Constraints
             normal.Apply(normalImpulse - impulses.Normal, inertiaA, inertiaB, ref wsvA, ref wsvB);
             impulses.Normal = normalImpulse;
 
+            //The rubber pushes back against tilting as stiffly as it does against compression.
+            var force0 = patch.Forces.X + patch.Stiffnesses.X * patch.Compression;
+            var force1 = patch.Forces.Y + patch.Stiffnesses.Y * patch.Compression;
+            var force2 = patch.Forces.Z + patch.Stiffnesses.Z * patch.Compression;
+            var stiffness = Vector.ConditionalSelect(Vector.GreaterThan(force1, force0), patch.Stiffnesses.Y, patch.Stiffnesses.X);
+            stiffness = Vector.ConditionalSelect(Vector.GreaterThan(force2, Vector.Max(force0, force1)), patch.Stiffnesses.Z, stiffness);
+            ComputeTiltAxes(patch, out var forward, out var sideways);
+            SolveTilt(forward, patch.Tilt.X, patch.Spread.X, stiffness, normalImpulse, lookahead, dt, inertiaA, inertiaB, ref impulses.Tilt.X, ref wsvA, ref wsvB);
+            SolveTilt(sideways, patch.Tilt.Y, patch.Spread.Y, stiffness, normalImpulse, lookahead, dt, inertiaA, inertiaB, ref impulses.Tilt.Y, ref wsvA, ref wsvB);
+
             //Friction. The deflection follows slip and is carried out of the patch by rolling: d(deflection)/dt = slip - deflection * rollingSpeed / relaxationLength
             Vector3Wide.Dot(patch.Axis, wsvA.Angular - wsvB.Angular, out var spin);
             var normalForce = normalImpulse * new Vector<float>(inverseDt);
@@ -436,7 +500,8 @@ namespace BepuPhysics.Constraints
             var slidingSpeed = Vector.Max(zero, Vector.SquareRoot(velocityX * velocityX + velocityY * velocityY) - gripSpeed);
             var slidingFraction = Vector.Min(one, saturation / three);
             slidingFraction *= slidingFraction;
-            var fade = patch.SlidingFriction + (one - patch.SlidingFriction) * patch.SlidingSpeed / (patch.SlidingSpeed + slidingSpeed * slidingFraction);
+            var halfFadedSpeed = Vector.Max(new Vector<float>(1e-10f), patch.SlidingSpeed);
+            var fade = patch.SlidingFriction + (one - patch.SlidingFriction) * halfFadedSpeed / (halfFadedSpeed + slidingSpeed * slidingFraction);
 
             //Force of a brush: friction * normalForce * (s - s^2 / 3 + s^3 / 27) up to full sliding at s = 3. Use its secant as the stiffness of this iteration.
             var secant = Vector.ConditionalSelect(Vector.LessThan(saturation, three),
