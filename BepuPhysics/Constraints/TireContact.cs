@@ -111,6 +111,10 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public float RelaxationLength;
         /// <summary>
+        /// Speed along the normal at which the wheel moves without compressing the patch, because it rolls past the surface instead of into it. Positive while they approach.
+        /// </summary>
+        public float PassingSpeed;
+        /// <summary>
         /// Current deflection of the tire: along the rolling direction, across it (along Normal x Longitudinal), and as an angle about the normal.
         /// Carry it over when the patch is measured again.
         /// </summary>
@@ -171,6 +175,7 @@ namespace BepuPhysics.Constraints
         public Vector<float> LongitudinalStiffness;
         public Vector<float> LateralStiffness;
         public Vector<float> RelaxationLength;
+        public Vector<float> PassingSpeed;
         public Vector3Wide Deflection;
         //State carried between substeps.
         /// <summary>
@@ -335,11 +340,26 @@ namespace BepuPhysics.Constraints
             return a + b;
         }
 
+        /// <summary>
+        /// Computes the row of the normal force. A round tire looks the same after any turn about its axle, so spin can't compress it, and pressure can't change the spin.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Row ComputeNormalRow(in TirePatchWide patch, in Vector3Wide offsetFromB)
+        {
+            var normal = new Row(patch.Normal, patch.Offset, offsetFromB);
+            Vector3Wide.Dot(normal.AngularA, patch.Axis, out var spinArm);
+            //Take the same torque from both bodies, so that angular momentum is conserved.
+            var spinTorque = patch.Axis * spinArm;
+            normal.AngularA -= spinTorque;
+            normal.AngularB += spinTorque;
+            return normal;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void ComputeRows(in TirePatchWide patch, in Vector3Wide offsetB, out Row normal, out Row longitudinal, out Row lateral)
         {
             var offsetFromB = patch.Offset - offsetB;
-            normal = new Row(patch.Normal, patch.Offset, offsetFromB);
+            normal = ComputeNormalRow(patch, offsetFromB);
             longitudinal = new Row(patch.Longitudinal, patch.Offset, offsetFromB);
             Vector3Wide.CrossWithoutOverlap(patch.Normal, patch.Longitudinal, out var side);
             //Moving the point of the side force for both bodies alike creates the self aligning torque without breaking conservation of momentum.
@@ -405,8 +425,8 @@ namespace BepuPhysics.Constraints
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void UpdateCompression(in Vector<float> dt, in Vector3Wide offsetB, in BodyVelocityWide wsvA, in BodyVelocityWide wsvB, ref TirePatchWide patch)
         {
-            var normal = new Row(patch.Normal, patch.Offset, patch.Offset - offsetB);
-            patch.Compression -= normal.Velocity(wsvA, wsvB) * dt;
+            var normal = ComputeNormalRow(patch, patch.Offset - offsetB);
+            patch.Compression -= (normal.Velocity(wsvA, wsvB) + patch.PassingSpeed) * dt;
             ComputeTiltAxes(patch, out var forward, out var sideways);
             var angularVelocity = wsvA.Angular - wsvB.Angular;
             Vector3Wide.Dot(forward, angularVelocity, out var forwardVelocity);
@@ -460,7 +480,7 @@ namespace BepuPhysics.Constraints
             //impulse = dt * (force + stiffness * (compression - lookahead * endVelocity)), endVelocity = velocityWithoutImpulse + response * impulse
             //Every right hand side decreases with the impulse, so the solution for the maximum of all lines is the maximum of their solutions.
             var response = normal.Response(normal, inertiaA, inertiaB);
-            var velocityWithoutImpulse = normal.Velocity(wsvA, wsvB) - response * impulses.Normal;
+            var velocityWithoutImpulse = normal.Velocity(wsvA, wsvB) + patch.PassingSpeed - response * impulses.Normal;
             var lookahead = dt + patch.DampingTime;
             var normalImpulse = Vector.Max(
                 Vector.Max(

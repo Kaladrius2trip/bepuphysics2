@@ -390,6 +390,353 @@ public class TireTests
         }
     }
 
+    /// <summary>
+    /// A round tire looks the same after any turn about its axle. Without friction, a spinning wheel must therefore move just like one that doesn't spin, even if only its front or rear touches something.
+    /// </summary>
+    [Theory]
+    [InlineData(10f, 0.05f)]
+    [InlineData(30f, 0.05f)]
+    [InlineData(30f, -0.05f)]
+    [InlineData(30f, 0.01f)]
+    public void SpinDoesNotLiftTheTireAtAnEdge(float speed, float steerAngle)
+    {
+        const float iceHeight = 0.015f;
+        var tire = TireDescription.Create(Radius, Width, Load, Radius * 0.09f) with { RollingResistance = 0 };
+        (float Height, float Force, float Spin) RollAlongIce(float x, float spin)
+        {
+            using var rig = new Rig(iterations: 2);
+            rig.Ground();
+            rig.Static(new Box(2, 0.02f, 400), new Vector3(1, iceHeight - 0.01f, 0));
+            rig.AddWheel(new Vector3(x, Radius * 0.91f, -100), friction: 0, tire: tire);
+            Roll(rig, speed);
+            rig.W.Pose.Orientation = QuaternionEx.Concatenate(rig.W.Pose.Orientation, QuaternionEx.CreateFromAxisAngle(Y, steerAngle));
+            rig.W.Velocity.Angular = rig.Axle * spin;
+            rig.Simulation.Solver.ApplyDescription(rig.Hinge, new AngularHinge
+            {
+                LocalHingeAxisA = rig.Axle,
+                LocalHingeAxisB = Y,
+                SpringSettings = new SpringSettings(120, 1)
+            });
+            rig.Tow(new Vector3(0, 0, speed));
+            float height = 0, force = 0;
+            rig.Run(1, () =>
+            {
+                height = MathF.Max(height, rig.W.Pose.Position.Y);
+                force = MathF.Max(force, rig.TotalForce().Y);
+            });
+            return (height, force, rig.Spin);
+        }
+        var spin = speed / Radius;
+        var highestStill = Vector2.Zero;
+        var highestSpinning = Vector2.Zero;
+        //The edge of the ice moves from the shoulder of the tire to the middle of its tread.
+        for (int i = 0; i <= 12; ++i)
+        {
+            var x = -0.12f + i * 0.01f;
+            var still = RollAlongIce(x, 0);
+            var spinning = RollAlongIce(x, spin);
+            output.WriteLine($"{x:0.00} m: still {still}, spinning {spinning}");
+            highestStill = Vector2.Max(highestStill, new Vector2(still.Height, still.Force));
+            highestSpinning = Vector2.Max(highestSpinning, new Vector2(spinning.Height, spinning.Force));
+            InRange(spin * 0.999f, spin * 1.001f, spinning.Spin, $"spin at {x} m");
+        }
+        //Climbing the edge is sensitive to tiny differences, so only compare the whole ranges.
+        InRange(0, highestStill.X + 0.005f, highestSpinning.X, "highest point of the axle");
+        InRange(0, highestStill.Y * 1.25f, highestSpinning.Y, "highest force");
+    }
+
+    /// <summary>
+    /// A small step must cost a rolling wheel only a little speed, no matter how far it moves in one timestep.
+    /// </summary>
+    [Theory]
+    [InlineData(0.01f, 10f, 0.97f)]
+    [InlineData(0.01f, 20f, 0.97f)]
+    [InlineData(0.03f, 3f, 0.85f)]
+    [InlineData(0.03f, 10f, 0.95f)]
+    [InlineData(0.03f, 20f, 0.95f)]
+    [InlineData(0.06f, 10f, 0.92f)]
+    public void SmallStepsDontStopTheWheel(float height, float speed, float lowestShare)
+    {
+        foreach (var (dt, substeps, iterations) in new[] { (1 / 60f, 8, 1), (1 / 144f, 4, 8), (1 / 1000f, 4, 8) })
+        {
+            float kept = 0, highest = 0;
+            const int count = 10;
+            for (int i = 0; i < count; ++i)
+            {
+                using var rig = new Rig(dt, substeps, iterations);
+                rig.Ground();
+                rig.Static(new Box(4, 1, 100), new Vector3(0, height - 0.5f, 50.5f));
+                rig.AddWheel(new Vector3(0, Radius - Deflection, i * -0.0131f));
+                Roll(rig, speed, Radius - Deflection);
+                rig.Run(1, () => highest = MathF.Max(highest, rig.W.Pose.Position.Y));
+                kept += rig.C.Velocity.Linear.Z / (speed * count);
+            }
+            output.WriteLine($"dt {dt:0.0000}: {kept * 100:0.0}% of the speed left, axle up to {highest:0.000} m");
+            InRange(lowestShare, 1, kept, "share of the speed that is left");
+            InRange(0, Radius + 3 * height + 0.01f, highest, "highest point of the axle");
+        }
+    }
+
+    /// <summary>
+    /// A wheel that stands still or turns backward slides onto a small step. It must not be thrown up.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(0.5f)]
+    [InlineData(3)]
+    public void StepsDontThrowTheWheelUpWhateverItsSpin(float shareOfRolling)
+    {
+        foreach (var friction in new[] { 0, 1f })
+        {
+            foreach (var height in new[] { 0.01f, 0.03f, 0.06f })
+            {
+                foreach (var speed in new[] { 10f, 20, 30 })
+                {
+                    float highest = 0;
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        using var rig = new Rig();
+                        rig.Ground();
+                        rig.Static(new Box(4, 1, 100), new Vector3(0, height - 0.5f, 51));
+                        rig.AddWheel(new Vector3(0, Radius - Deflection, i * -0.0262f), friction: friction);
+                        Roll(rig, speed, Radius - Deflection);
+                        rig.W.Velocity.Angular *= shareOfRolling;
+                        rig.Simulation.Solver.ApplyDescription(rig.Motor, new AngularAxisMotor { LocalAxisA = Y, TargetVelocity = rig.Spin, Settings = new MotorSettings(1e9f, 0) });
+                        rig.Run(1, () => highest = MathF.Max(highest, rig.W.Pose.Position.Y));
+                    }
+                    //At 30 m/s, the wheel moves by more than its radius in one timestep, so it is pushed for longer than it touches the edge. A rigid wheel rises to more than 2 m then.
+                    InRange(0, Radius + 3 * height + (speed > 25 ? 0.6f : 0.05f), highest, $"highest point of the axle at {speed} m/s on {height} m with friction {friction}");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// A frictionless kerb that the wheel meets at an angle must not speed it up.
+    /// </summary>
+    [Fact]
+    public void ScrapingAlongAKerbAddsNoEnergy()
+    {
+        foreach (var height in new[] { 0.1f, 0.15f, 0.25f })
+        {
+            foreach (var angle in new[] { 0.1f, 0.3f })
+            {
+                foreach (var speed in new[] { 5f, 15 })
+                {
+                    using var rig = new Rig();
+                    rig.Ground();
+                    var orientation = QuaternionEx.CreateFromAxisAngle(Y, -angle);
+                    rig.Static(new Box(4, height * 2, 200), new RigidPose(QuaternionEx.Transform(X, orientation) * 2.35f, orientation));
+                    rig.AddWheel(new Vector3(0, Radius - Deflection, 0), friction: 0);
+                    KeepAwake(rig);
+                    Roll(rig, speed, Radius - Deflection);
+                    float start = Energy(rig), highest = 0;
+                    rig.Run(2, () => highest = MathF.Max(highest, Energy(rig)));
+                    InRange(0, start * 1.001f, highest, $"energy at {speed} m/s, {angle} rad, {height} m");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// A wheel that meets a kerb at an angle climbs it and rolls on.
+    /// </summary>
+    [Theory]
+    [InlineData(0.06f, 0.5f, 14f, 0.85f)]
+    [InlineData(0.1f, 0.5f, 8f, 0.75f)]
+    [InlineData(0.12f, 0.5f, 8f, 0.7f)]
+    [InlineData(0.15f, 0.4f, 8f, 0.55f)]
+    public void KerbsAtAnAngleDontStopTheWheel(float height, float angle, float speed, float lowestShare)
+    {
+        foreach (var (dt, substeps) in new[] { (1 / 60f, 8), (1 / 240f, 4), (1 / 1000f, 4) })
+        {
+            float kept = 0;
+            const int count = 6;
+            for (int i = 0; i < count; ++i)
+            {
+                using var rig = new Rig(dt, substeps);
+                rig.Ground();
+                var orientation = QuaternionEx.CreateFromAxisAngle(Y, -angle);
+                rig.Static(new Box(4, height * 2, 200), new RigidPose(QuaternionEx.Transform(X, orientation) * 2.35f, orientation));
+                rig.AddWheel(new Vector3(-0.3f * angle, Radius - Deflection, i * -0.0217f));
+                Roll(rig, speed, Radius - Deflection);
+                rig.Run(2);
+                kept += rig.C.Velocity.Linear.Z / (speed * count);
+            }
+            output.WriteLine($"dt {dt:0.0000}: {kept * 100:0}% of the speed left");
+            InRange(lowestShare, 1, kept, $"share of the speed that is left, dt {dt}");
+        }
+    }
+
+    /// <summary>
+    /// A wheel in a round hollow, which touches much of its tread, comes to rest.
+    /// </summary>
+    [Theory]
+    [InlineData(0.33f, 1.5f)]
+    [InlineData(0.35f, 1.5f)]
+    [InlineData(0.35f, 0.7f)]
+    [InlineData(0.4f, 1.5f)]
+    public void WheelComesToRestInARoundHollow(float radius, float halfAngle)
+    {
+        foreach (var friction in new[] { 0.5f, 1 })
+        {
+            using var rig = new Rig();
+            const int count = 64;
+            var mesh = DemoMeshHelper.CreateDeformedPlane(2, count + 1, (int i, int j) =>
+            {
+                var angle = halfAngle * (2f * j / count - 1);
+                return new Vector3(i * 2 - 1, -radius * MathF.Cos(angle), radius * MathF.Sin(angle));
+            }, Vector3.One, rig.Pool);
+            rig.Simulation.Statics.Add(new StaticDescription(Vector3.Zero, rig.Simulation.Shapes.Add(mesh)));
+            rig.AddWheel(new Vector3(0, Radius - radius, 0.01f), friction: friction);
+            KeepAwake(rig);
+            rig.Run(4.5f);
+            var fastest = 0f;
+            rig.Run(1.5f, () => fastest = MathF.Max(fastest, rig.W.Velocity.Linear.Length()));
+            output.WriteLine($"friction {friction}: {fastest:0.000} m/s");
+            InRange(0, 0.05f, fastest, $"speed of the wheel with friction {friction}");
+        }
+    }
+
+    /// <summary>
+    /// A wheel at rest whose axle is past a ledge must fall off it.
+    /// </summary>
+    [Theory]
+    [InlineData(0.02f)]
+    [InlineData(0.04f)]
+    [InlineData(0.06f)]
+    public void WheelFallsOffALedge(float offset)
+    {
+        foreach (var friction in new[] { 0, 1f })
+        {
+            foreach (var (dt, substeps) in new[] { (1 / 60f, 8), (1 / 1000f, 4) })
+            {
+                using var rig = new Rig(dt, substeps);
+                rig.Static(new Box(4, 1, 10), new Vector3(0, -0.5f, -5));
+                rig.AddWheel(new Vector3(0, Radius - Deflection, offset), friction: friction);
+                KeepAwake(rig);
+                rig.Run(4);
+                InRange(float.MinValue, -Radius, rig.W.Pose.Position.Y, $"height with friction {friction}, dt {dt}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A driven wheel that slowly climbs a loose board must not tip it up.
+    /// </summary>
+    [Theory]
+    [InlineData(50f, 0.1f, 0.6f, 0.3f)]
+    [InlineData(20f, 0.05f, 0.6f, 1f)]
+    [InlineData(25f, 0.05f, 1f, 0.3f)]
+    [InlineData(10f, 0.03f, 1f, 0.3f)]
+    public void LooseBoardStaysDownWhenAWheelSlowlyClimbsIt(float mass, float thickness, float length, float speed)
+    {
+        for (int i = 0; i < 6; ++i)
+        {
+            using var rig = new Rig();
+            rig.Ground();
+            rig.AddWheel(new Vector3(0, Radius - Deflection, i * -0.0087f));
+            var board = rig.Dynamic(new Box(0.6f, thickness, length), new Vector3(0, thickness * 0.5f, 0.35f + length * 0.5f), mass);
+            Roll(rig, speed, Radius - Deflection);
+            rig.Simulation.Solver.ApplyDescription(rig.Motor, new AngularAxisMotor { LocalAxisA = Y, TargetVelocity = speed / Radius, Settings = new MotorSettings(2000, 1e-4f) });
+            var up = 1f;
+            rig.Run((0.35f + length * 0.4f) / speed, () => up = MathF.Min(up, QuaternionEx.Transform(Y, rig.Simulation.Bodies[board].Pose.Orientation).Y));
+            InRange(0, 0.1f, MathF.Acos(MathF.Min(1, up)), "tilt of the board");
+        }
+    }
+
+    /// <summary>
+    /// A wheel that falls into a gap narrower than itself gets caught by both edges, about where it is with very short timesteps. The widest gap squeezes the rubber as far as the rim, and friction holds the wheel there.
+    /// </summary>
+    [Theory]
+    [InlineData(0.52f, 0.6f, 0.07f)]
+    [InlineData(0.52f, 3f, -0.05f)]
+    [InlineData(0.46f, 4f, 0.04f)]
+    [InlineData(0.4f, 6f, 0.1f)]
+    [InlineData(0.3f, 10f, 0.2f)]
+    public void WheelDoesNotFallIntoANarrowGap(float gap, float speed, float lowest)
+    {
+        foreach (var (dt, substeps) in new[] { (1 / 60f, 8), (1 / 1000f, 4) })
+        {
+            using var rig = new Rig(dt, substeps);
+            foreach (var side in new[] { -1, 1 })
+                rig.Static(new Box(4, 1, 10), new Vector3(0, -0.5f, side * (5 + gap * 0.5f)));
+            rig.AddWheel(new Vector3(0, Radius + 0.02f, 0));
+            KeepAwake(rig);
+            rig.W.Velocity.Linear = rig.C.Velocity.Linear = new Vector3(0, -speed, 0);
+            rig.Run(1.5f);
+            output.WriteLine($"dt {dt:0.0000}: axle at {rig.W.Pose.Position.Y:0.000} m");
+            InRange(lowest, Radius, rig.W.Pose.Position.Y, $"height of the axle, dt {dt}");
+        }
+    }
+
+    /// <summary>
+    /// Rolling over a frictionless step must not add energy, whatever the timestep.
+    /// </summary>
+    [Theory]
+    [InlineData(0.04f, 3f)]
+    [InlineData(0.06f, 5f)]
+    [InlineData(0.1f, 10f)]
+    public void ClimbingAStepAddsNoEnergy(float height, float speed)
+    {
+        foreach (var (dt, substeps) in new[] { (1 / 60f, 8), (1 / 1000f, 4) })
+        {
+            float gain = 0, start = 0;
+            const int count = 8;
+            for (int i = 0; i < count; ++i)
+            {
+                using var rig = new Rig(dt, substeps);
+                rig.Ground();
+                rig.Static(new Box(4, 1, 100), new Vector3(0, height - 0.5f, 50.5f));
+                rig.AddWheel(new Vector3(0, Radius - Deflection, i * -0.0131f), friction: 0);
+                KeepAwake(rig);
+                Roll(rig, speed, Radius - Deflection);
+                start = Energy(rig);
+                rig.Run(1);
+                gain += (Energy(rig) - start) / count;
+            }
+            output.WriteLine($"dt {dt:0.0000}: {gain:0} of {start:0} J");
+            //The tire stores up to 40 J under its load.
+            InRange(float.MinValue, 40 + 0.002f * start, gain, $"energy gain, dt {dt}");
+        }
+    }
+
+    /// <summary>
+    /// Neither a loose box nor the wheel may fly up when the wheel reaches the edge of the box. At 20 m/s, a few boxes tip over, and light ones do so under a rigid wheel, too.
+    /// </summary>
+    [Theory]
+    [InlineData(200f, 10f)]
+    [InlineData(200f, 20f)]
+    [InlineData(50f, 10f)]
+    public void LooseBoxStaysDownWhenAWheelRollsOverIt(float mass, float speed)
+    {
+        int tipped = 0;
+        float highest = 0;
+        const int count = 40;
+        for (int i = 0; i < count; ++i)
+        {
+            using var rig = new Rig();
+            rig.Ground();
+            rig.AddWheel(new Vector3(0, Radius - Deflection, i * -0.0083f));
+            var box = rig.Dynamic(new Box(0.6f, 0.1f, 0.2f), new Vector3(0, 0.05f, 0.6f), mass);
+            Roll(rig, speed, Radius - Deflection);
+            float height = 0, lowestUp = 1;
+            rig.Run(1.5f, () =>
+            {
+                lowestUp = MathF.Min(lowestUp, QuaternionEx.Transform(Y, rig.Simulation.Bodies[box].Pose.Orientation).Y);
+                height = MathF.Max(height, rig.W.Pose.Position.Y);
+            });
+            highest += height / count;
+            if (!(lowestUp > 0.7f))
+                ++tipped;
+        }
+        output.WriteLine($"{tipped} of {count} boxes tipped over, axle up to {highest:0.00} m");
+        InRange(0, speed > 15 ? count * 0.2f : 0, tipped, "boxes that tipped over");
+        //At 20 m/s, a rigid wheel rises to more than 1 m.
+        InRange(0, (speed > 15 ? 2.5f : 2) * Radius, highest, "highest point of the axle");
+    }
+
     [Theory]
     [InlineData(0.05f)]
     [InlineData(0.1f)]

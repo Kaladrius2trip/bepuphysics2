@@ -147,7 +147,8 @@ public class RcCarTests(ITestOutputHelper output)
         });
         output.WriteLine($"thickness {thickness}: wheel rose from {RcCar.RideHeight} to {highest}");
         Assert.True(car.Body.Pose.Position.Z > 16);
-        Assert.InRange(highest, RcCar.WheelRadius + 0.1f, 2);
+        //The tire wraps around a thin bar.
+        Assert.InRange(highest, RcCar.WheelRadius + 0.05f, 2);
     }
 
     [Theory]

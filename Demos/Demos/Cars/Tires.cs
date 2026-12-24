@@ -67,6 +67,18 @@ public struct TirePatchForces
 public sealed unsafe class Tires : IDisposable
 {
     const int MaximumPatchesPerPair = 4;
+    /// <summary>
+    /// How far the center of pressure may be off because of the finite size of the cells, in sectors.
+    /// </summary>
+    const float CenterTolerance = 0.25f;
+    /// <summary>
+    /// Angle by which a surface may bend around the tread to either side of the deepest point of one patch.
+    /// </summary>
+    const float MaximumHollowAngle = 0.55f;
+    /// <summary>
+    /// Sine of the angle between the axle and the pressure on a sidewall, from which its force starts to point at the axle like that of the tread and from which it does so completely.
+    /// </summary>
+    const float SmallestRadialSine = 0.2f, LargestRadialSine = 0.5f;
 
     [InlineArray(4)]
     struct Offsets
@@ -102,6 +114,10 @@ public sealed unsafe class Tires : IDisposable
         public CollidableReference Other;
         public Vector3 Normal;
         /// <summary>
+        /// Average normal of what is pressed into the tire, weighted by pressure. The force itself points at the axle.
+        /// </summary>
+        public Vector3 SurfaceNormal;
+        /// <summary>
         /// Center of pressure in the space of the other object.
         /// </summary>
         public Vector3 Anchor;
@@ -112,6 +128,7 @@ public sealed unsafe class Tires : IDisposable
         public CollidableReference Other;
         public Vector3 OffsetB;
         public TirePatch Patch;
+        public Vector3 SurfaceNormal;
         public Vector3 Anchor;
         public bool Used;
     }
@@ -139,6 +156,10 @@ public sealed unsafe class Tires : IDisposable
     {
         public Vector3 Offset;
         public Vector3 Normal;
+        /// <summary>
+        /// Direction in which the column of rubber points, away from the axle or from the middle of the wheel.
+        /// </summary>
+        public Vector3 Direction;
         /// <summary>
         /// Increase of the compression per unit of motion against the normal.
         /// </summary>
@@ -636,7 +657,6 @@ public sealed unsafe class Tires : IDisposable
                 Array.Clear(tire.CellPressures);
             for (int i = 0; i < tire.ReportCount; ++i)
                 Measure(tire, reports[tire.ReportStart + i], workers[workerIndex], pool);
-            BalanceSpin(tire);
             if (RecordPressures)
             {
                 //When the first sector suddenly lies somewhere else, nothing between the two states makes sense.
@@ -730,7 +750,7 @@ public sealed unsafe class Tires : IDisposable
             foreach (ref readonly var patch in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Patches))
             {
                 if (patch.Other.Packed == other.Packed)
-                    known = MathF.Max(known, SmoothStep((Vector3.Dot(patch.Normal, normal) - 0.7f) / 0.2f));
+                    known = MathF.Max(known, SmoothStep((Vector3.Dot(patch.SurfaceNormal, normal) - 0.7f) / 0.2f));
             }
             return depth * (1 - 0.75f * known);
         }
@@ -988,7 +1008,7 @@ public sealed unsafe class Tires : IDisposable
             AddTreadColumn(followed, followedRadial, followedAlong, followedArea);
 
         if (cells.Count > 0)
-            CreatePatches(tire, report, axis, otherPose.Position - center, otherPose.Orientation, cells);
+            CreatePatches(tire, report, relativeVelocity, stride, lanes, axis, otherPose.Position - center, otherPose.Orientation, cells);
     }
 
     static float SmoothStep(float x)
@@ -1007,6 +1027,7 @@ public sealed unsafe class Tires : IDisposable
         cell.Weight = weight;
         cell.Offset = hit.Offset;
         cell.Normal = hit.Normal;
+        cell.Direction = direction;
         //Pressure acts along the normal of the surface, on the area that the column covers there. This makes the force the gradient of an elastic energy.
         cell.Scale = 1 / MathF.Max(0.25f, -Vector3.Dot(direction, hit.Normal));
         cell.Depth = hit.Depth;
@@ -1020,7 +1041,116 @@ public sealed unsafe class Tires : IDisposable
 
     static float GetPressure(in Cell cell, float depth) => cell.Stiffness * MathF.Max(0, depth);
 
-    void CreatePatches(Tire tire, in Report report, Vector3 axis, Vector3 offsetB, Quaternion orientationB, List<Cell> cells)
+    /// <summary>
+    /// Outline of what makes a dent, seen along the axle: the outermost two of its faces and the edge between them.
+    /// </summary>
+    ref struct Outline
+    {
+        Vector3 inward, sideways;
+        Vector2 normalA, normalB, edge;
+        float angleA, angleB, supportA, supportB;
+        bool isEmpty, hasEdge;
+
+        readonly Vector2 Project(Vector3 v) => new(Vector3.Dot(v, inward), Vector3.Dot(v, sideways));
+
+        public static Outline Create(ReadOnlySpan<Cell> cells, int group, Vector3 outward, Vector3 sideways)
+        {
+            Outline outline = default;
+            outline.inward = -outward;
+            outline.sideways = sideways;
+            outline.angleA = float.MaxValue;
+            outline.angleB = float.MinValue;
+            Vector3 previous = default;
+            foreach (ref readonly var cell in cells)
+            {
+                if (cell.Group != group || cell.Normal == previous)
+                    continue;
+                previous = cell.Normal;
+                var normal = outline.Project(cell.Normal);
+                //A side face has no direction in this plane.
+                if (normal.LengthSquared() < 0.1f)
+                    continue;
+                var angle = MathF.Atan2(normal.Y, normal.X);
+                outline.angleA = MathF.Min(outline.angleA, angle);
+                outline.angleB = MathF.Max(outline.angleB, angle);
+            }
+            if (outline.angleA > outline.angleB)
+            {
+                outline.isEmpty = true;
+                return outline;
+            }
+            outline.normalA = new(MathF.Cos(outline.angleA), MathF.Sin(outline.angleA));
+            outline.normalB = new(MathF.Cos(outline.angleB), MathF.Sin(outline.angleB));
+            outline.supportA = outline.supportB = float.MinValue;
+            foreach (ref readonly var cell in cells)
+            {
+                if (cell.Group != group)
+                    continue;
+                var offset = outline.Project(cell.Offset);
+                outline.supportA = MathF.Max(outline.supportA, Vector2.Dot(offset, outline.normalA));
+                outline.supportB = MathF.Max(outline.supportB, Vector2.Dot(offset, outline.normalB));
+            }
+            var determinant = outline.normalA.X * outline.normalB.Y - outline.normalA.Y * outline.normalB.X;
+            outline.hasEdge = MathF.Abs(determinant) > 0.02f;
+            if (outline.hasEdge)
+                outline.edge = new Vector2(outline.supportA * outline.normalB.Y - outline.supportB * outline.normalA.Y, outline.supportB * outline.normalA.X - outline.supportA * outline.normalB.X) / determinant;
+            return outline;
+        }
+
+        /// <summary>
+        /// Gets by which angle the direction to the axle has to turn so that it lies between the normals of the faces, except for what is beyond the tolerance.
+        /// </summary>
+        public readonly float GetAngleBeyondNormals(float tolerance)
+        {
+            if (isEmpty)
+                return 0;
+            var angle = Math.Clamp(0, angleA, angleB);
+            return Math.Clamp(angle, -tolerance, tolerance);
+        }
+
+        //Distance between the outline and the axle after the axle has moved.
+        readonly float GetDistance(Vector2 motion)
+        {
+            if (hasEdge)
+            {
+                var toAxle = motion - edge;
+                var angle = MathF.Atan2(toAxle.Y, toAxle.X);
+                if (angle >= angleA && angle <= angleB)
+                    return toAxle.Length();
+            }
+            return MathF.Max(Vector2.Dot(motion, normalA) - supportA, Vector2.Dot(motion, normalB) - supportB);
+        }
+
+        /// <summary>
+        /// Gets how much closer the axle comes to the outline within a timestep if nothing stops it.
+        /// </summary>
+        public readonly float GetApproach(ReadOnlySpan<Cell> cells, int group, Vector3 velocity, float dt)
+        {
+            if (isEmpty)
+                return MathF.Max(0, -Vector3.Dot(velocity, inward) * dt);
+            var motion = Project(velocity) * dt;
+            var distance = GetDistance(default);
+            var closest = GetDistance(motion);
+            var lengthSquared = motion.LengthSquared();
+            if (hasEdge && lengthSquared > 0)
+                closest = MathF.Min(closest, GetDistance(motion * Math.Clamp(Vector2.Dot(edge, motion) / lengthSquared, 0, 1)));
+            //On a plane, nothing is closer.
+            if (angleA == angleB)
+                return MathF.Max(0, distance - closest);
+            //Something small can end before its faces meet, but the points that were hit are certainly there.
+            foreach (ref readonly var cell in cells)
+            {
+                if (cell.Group != group)
+                    continue;
+                var offset = Project(cell.Offset);
+                var share = lengthSquared > 0 ? Math.Clamp(Vector2.Dot(offset, motion) / lengthSquared, 0, 1) : 0;
+                closest = MathF.Min(closest, (offset - motion * share).Length());
+            }
+            return MathF.Max(0, distance - closest);
+        }
+    }
+
+    void CreatePatches(Tire tire, in Report report, Vector3 relativeVelocity, int stride, int lanes, Vector3 axis, Vector3 offsetB, Quaternion orientationB, List<Cell> cells)
     {
         ref var description = ref tire.Description;
         var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cells);
@@ -1035,7 +1165,7 @@ public sealed unsafe class Tires : IDisposable
         }
         for (int group = 0; group < MaximumPatchesPerPair; ++group)
         {
-            //Start with the deepest cell that has no patch yet, and take everything that is pushed in about the same direction.
+            //Start with the deepest cell that has no patch yet, and take everything that belongs to the same dent.
             var seed = -1;
             for (int i = 0; i < span.Length; ++i)
             {
@@ -1045,13 +1175,76 @@ public sealed unsafe class Tires : IDisposable
             if (seed < 0)
                 break;
             var seedNormal = span[seed].Normal;
-            var minimumDot = group == MaximumPatchesPerPair - 1 ? 0 : 0.85f;
-            foreach (ref var cell in span)
+            var isTread = span[seed].Index % stride < lanes;
+            if (isTread)
             {
-                if (cell.Group < 0 && Vector3.Dot(cell.Normal, seedNormal) >= minimumDot)
-                    cell.Group = group;
+                TakeDent(span, seed, group, axis, stride, lanes, description.Sectors, 0.05f * (description.Radius - description.RimRadius));
+                //Pressure on a round tread points at the axle.
+                var alongAxis = Vector3.Dot(seedNormal, axis);
+                seedNormal = axis * alongAxis - span[seed].Direction * MathF.Sqrt(MathF.Max(0, 1 - alongAxis * alongAxis));
             }
-            CreatePatch(tire, report, axis, offsetB, orientationB, span, group, seedNormal);
+            else
+            {
+                var minimumDot = group == MaximumPatchesPerPair - 1 ? 0 : 0.85f;
+                foreach (ref var cell in span)
+                {
+                    if (cell.Group < 0 && cell.Index % stride >= lanes && Vector3.Dot(cell.Normal, seedNormal) >= minimumDot)
+                        cell.Group = group;
+                }
+            }
+            CreatePatch(tire, report, relativeVelocity, axis, offsetB, orientationB, span, group, isTread, seedNormal);
+        }
+    }
+
+    /// <summary>
+    /// Puts the columns of the tread around the deepest one into a group, up to where the tread is pressed in deeper again. Both faces of an edge make one dent, but the ground and a step on it make two.
+    /// A hollow that wraps around the tread is split, too: it holds the wheel from several sides, which takes several forces that respond within the timestep.
+    /// </summary>
+    static void TakeDent(Span<Cell> cells, int seed, int group, Vector3 axis, int stride, int lanes, int sectors, float tolerance)
+    {
+        var alongAxis = Vector3.Dot(cells[seed].Normal, axis);
+        bool Fits(in Cell cell) => cell.Group < 0 && cell.Index % stride < lanes && MathF.Abs(Vector3.Dot(cell.Normal, axis) - alongAxis) < 0.5f;
+        Span<float> depths = stackalloc float[sectors];
+        depths.Fill(float.MinValue);
+        Span<Vector3> normals = stackalloc Vector3[sectors];
+        foreach (ref readonly var cell in cells)
+        {
+            var sector = cell.Index / stride;
+            if (Fits(cell) && cell.Depth > depths[sector])
+            {
+                depths[sector] = cell.Depth;
+                normals[sector] = cell.Normal;
+            }
+        }
+        Span<bool> taken = stackalloc bool[sectors];
+        taken.Clear();
+        var start = cells[seed].Index / stride;
+        taken[start] = true;
+        for (int step = -1; step <= 1; step += 2)
+        {
+            var lowest = depths[start];
+            //The normals turn along with the tread in a hollow, and against it at an edge.
+            float turn = 0, smallestTurn = 0;
+            var previous = start;
+            for (int i = 1; i < sectors; ++i)
+            {
+                var sector = ((start + step * i) % sectors + sectors) % sectors;
+                if (taken[sector] || depths[sector] == float.MinValue || depths[sector] > lowest + tolerance)
+                    break;
+                if (normals[sector] != normals[previous])
+                    turn += step * MathF.Atan2(Vector3.Dot(Vector3.Cross(normals[previous], normals[sector]), axis), Vector3.Dot(normals[previous], normals[sector]));
+                smallestTurn = MathF.Min(smallestTurn, turn);
+                if (turn > smallestTurn + MaximumHollowAngle)
+                    break;
+                previous = sector;
+                lowest = MathF.Min(lowest, depths[sector]);
+                taken[sector] = true;
+            }
+        }
+        foreach (ref var cell in cells)
+        {
+            if (Fits(cell) && taken[cell.Index / stride])
+                cell.Group = group;
         }
     }
 
@@ -1075,7 +1268,7 @@ public sealed unsafe class Tires : IDisposable
         }
     }
 
-    static void CreatePatch(Tire tire, in Report report, Vector3 axis, Vector3 offsetB, Quaternion orientationB, ReadOnlySpan<Cell> cells, int group, Vector3 normal)
+    void CreatePatch(Tire tire, in Report report, Vector3 relativeVelocity, Vector3 axis, Vector3 offsetB, Quaternion orientationB, ReadOnlySpan<Cell> cells, int group, bool isTread, Vector3 normal)
     {
         ref var description = ref tire.Description;
         var rimDepth = description.Radius - description.RimRadius;
@@ -1111,7 +1304,37 @@ public sealed unsafe class Tires : IDisposable
         if (!(total > 0) || direction.LengthSquared() < 1e-6f * total * total)
             return;
         center /= total;
-        normal = Vector3.Normalize(direction);
+        direction /= total;
+        //Small things are looked for where they really were, so remember that before the center moves.
+        QuaternionEx.TransformWithoutOverlap(center - offsetB, QuaternionEx.Conjugate(orientationB), out var anchor);
+
+        //A round tire looks the same after any turn about its axle, so pressure can't spin it: the force points at the axle, also at an edge, where it is between the normals of both faces.
+        var alongAxis = Vector3.Dot(center, axis);
+        var outward = center - axis * alongAxis;
+        var radius = outward.Length();
+        var passing = 0f;
+        //The tread and a sidewall often share the load of an edge. Only together they have no torque about the axle, so both must point there. A wall that touches just the side of the wheel pushes it straight away.
+        var share = isTread ? 1 : SmoothStep((Vector3.Cross(direction, axis).Length() / direction.Length() - SmallestRadialSine) / (LargestRadialSine - SmallestRadialSine));
+        if (share > 0 && radius > 0.05f * description.Radius)
+        {
+            var exact = direction;
+            outward /= radius;
+            var surface = Outline.Create(cells, group, outward, Vector3.Cross(axis, outward));
+            //The finite size of the cells moves the center of pressure a little. On a plain surface, only its normal counts.
+            var angle = surface.GetAngleBeyondNormals(CenterTolerance * MathF.Tau / description.Sectors);
+            outward = outward * MathF.Cos(angle) - Vector3.Cross(axis, outward) * MathF.Sin(angle);
+            if (isTread)
+                center = axis * alongAxis + outward * radius;
+            var inward = -Vector3.Dot(direction, outward);
+            normal = (axis * Vector3.Dot(direction, axis) - outward * inward) * share + exact * (1 - share);
+            var length = normal.Length();
+            if (length < 1e-3f)
+                return;
+            normal /= length;
+            passing = share * MathF.Max(0, inward / length) * MathF.Max(0, Vector3.Dot(outward, relativeVelocity) - surface.GetApproach(cells, group, relativeVelocity, TimestepDuration) / TimestepDuration);
+        }
+        else
+            normal = Vector3.Normalize(direction);
 
         TirePatch patch = default;
         patch.Offset = center;
@@ -1156,6 +1379,7 @@ public sealed unsafe class Tires : IDisposable
         patch.Forces.W = forceAtRim - patch.Stiffnesses.W * rim;
 
         patch.DampingTime = description.DampingTime;
+        patch.PassingSpeed = passing;
         patch.RollingRadius = (center - axis * Vector3.Dot(center, axis)).Length() * tread;
         patch.Spread = new Vector2(varianceX, varianceY);
         //The variance of a parabolic pressure distribution is a fifth of its squared half length.
@@ -1171,33 +1395,7 @@ public sealed unsafe class Tires : IDisposable
         patch.LongitudinalStiffness = description.LongitudinalStiffness;
         patch.LateralStiffness = description.LateralStiffness;
         patch.RelaxationLength = description.RelaxationLength;
-        QuaternionEx.TransformWithoutOverlap(center - offsetB, QuaternionEx.Conjugate(orientationB), out var anchor);
-        tire.Measured.Add(new MeasuredPatch { Other = report.Other, OffsetB = offsetB, Patch = patch, Anchor = anchor });
-    }
-
-    /// <summary>
-    /// A round tire looks the same after any turn about its axle, so pressure alone can't spin it. The finite size of the cells leaves a small error, which would slowly drive a wheel.
-    /// Remove it by moving the centers of pressure slightly along the tread.
-    /// </summary>
-    static void BalanceSpin(Tire tire)
-    {
-        float torque = 0, change = 0;
-        foreach (var measured in tire.Measured)
-        {
-            ref readonly var patch = ref measured.Patch;
-            var force = MathF.Max(0, patch.Forces.X);
-            torque += force * Vector3.Dot(Vector3.Cross(patch.Offset, patch.Normal), patch.Axis);
-            change += force * Vector3.Dot(Vector3.Cross(patch.Longitudinal, patch.Normal), patch.Axis);
-        }
-        if (MathF.Abs(change) < 1e-9f)
-            return;
-        var limit = tire.Description.Radius * MathF.Tau / tire.Description.Sectors;
-        var shift = Math.Clamp(-torque / change, -limit, limit);
-        foreach (ref var measured in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Measured))
-        {
-            if (measured.Patch.RollingRadius > 0.1f * tire.Description.Radius)
-                measured.Patch.Offset += measured.Patch.Longitudinal * shift;
-        }
+        tire.Measured.Add(new MeasuredPatch { Other = report.Other, OffsetB = offsetB, Patch = patch, SurfaceNormal = direction / direction.Length(), Anchor = anchor });
     }
 
     void UpdateConstraints(Tire tire)
@@ -1230,6 +1428,7 @@ public sealed unsafe class Tires : IDisposable
             ref var target = ref measured[best];
             target.Used = true;
             state.Normal = target.Patch.Normal;
+            state.SurfaceNormal = target.SurfaceNormal;
             state.Anchor = target.Anchor;
             tire.Patches[i] = state;
             var deflection = old.Longitudinal * old.Deflection.X + Vector3.Cross(old.Normal, old.Longitudinal) * old.Deflection.Y;
@@ -1248,7 +1447,7 @@ public sealed unsafe class Tires : IDisposable
             var constraint = target.Other.Mobility == CollidableMobility.Static ?
                 solver.Add(tire.Wheel, new TireContactOneBody { Patch = target.Patch }) :
                 solver.Add(tire.Wheel, target.Other.BodyHandle, new TireContact { OffsetB = target.OffsetB, Patch = target.Patch });
-            tire.Patches.Add(new Patch { Constraint = constraint, Other = target.Other, Normal = target.Patch.Normal, Anchor = target.Anchor });
+            tire.Patches.Add(new Patch { Constraint = constraint, Other = target.Other, Normal = target.Patch.Normal, SurfaceNormal = target.SurfaceNormal, Anchor = target.Anchor });
         }
     }
 }
