@@ -120,9 +120,9 @@ namespace BepuPhysics.Constraints
             GetFirst(ref target.PhaseError) = PhaseError;
             SpringSettingsWide.WriteFirst(SpringSettings, ref target.SpringSettings);
             GetFirst(ref target.PreviousDt) = ShaftHistory.SubstepDuration;
-            GetFirst(ref target.ExpectedTurnA) = ShaftHistory.ExpectedTurnA;
-            GetFirst(ref target.ExpectedTurnB) = ShaftHistory.ExpectedTurnB;
-            GetFirst(ref target.ExpectedTurnInput) = ShaftHistory.ExpectedTurnInput;
+            Vector3Wide.WriteFirst(ShaftHistory.ExpectedRotationA, ref target.ExpectedRotationA);
+            Vector3Wide.WriteFirst(ShaftHistory.ExpectedRotationB, ref target.ExpectedRotationB);
+            Vector3Wide.WriteFirst(ShaftHistory.ExpectedRotationInput, ref target.ExpectedRotationInput);
             QuaternionWide.WriteFirst(ShaftHistory.OrientationA, ref target.PreviousA);
             QuaternionWide.WriteFirst(ShaftHistory.OrientationB, ref target.PreviousB);
             QuaternionWide.WriteFirst(ShaftHistory.OrientationInput, ref target.PreviousInput);
@@ -141,9 +141,9 @@ namespace BepuPhysics.Constraints
             description.LockBias = GetFirst(ref source.LockBias);
             description.PhaseError = GetFirst(ref source.PhaseError);
             description.ShaftHistory.SubstepDuration = GetFirst(ref source.PreviousDt);
-            description.ShaftHistory.ExpectedTurnA = GetFirst(ref source.ExpectedTurnA);
-            description.ShaftHistory.ExpectedTurnB = GetFirst(ref source.ExpectedTurnB);
-            description.ShaftHistory.ExpectedTurnInput = GetFirst(ref source.ExpectedTurnInput);
+            Vector3Wide.ReadFirst(source.ExpectedRotationA, out description.ShaftHistory.ExpectedRotationA);
+            Vector3Wide.ReadFirst(source.ExpectedRotationB, out description.ShaftHistory.ExpectedRotationB);
+            Vector3Wide.ReadFirst(source.ExpectedRotationInput, out description.ShaftHistory.ExpectedRotationInput);
             QuaternionWide.ReadFirst(source.PreviousA, out description.ShaftHistory.OrientationA);
             QuaternionWide.ReadFirst(source.PreviousB, out description.ShaftHistory.OrientationB);
             QuaternionWide.ReadFirst(source.PreviousInput, out description.ShaftHistory.OrientationInput);
@@ -160,10 +160,10 @@ namespace BepuPhysics.Constraints
         public Quaternion OrientationB;
         public Quaternion OrientationInput;
         public float SubstepDuration;
-        //Turns that the shafts were expected to make in the substep after the last solve, in radians.
-        public float ExpectedTurnA;
-        public float ExpectedTurnB;
-        public float ExpectedTurnInput;
+        //Rotations that the shafts were expected to make in the substep after the last solve: the axis scaled by the angle in radians.
+        public Vector3 ExpectedRotationA;
+        public Vector3 ExpectedRotationB;
+        public Vector3 ExpectedRotationInput;
     }
 
     public struct DifferentialPrestepData
@@ -179,9 +179,9 @@ namespace BepuPhysics.Constraints
         //State carried between substeps.
         public Vector<float> PhaseError;
         public Vector<float> PreviousDt;
-        public Vector<float> ExpectedTurnA;
-        public Vector<float> ExpectedTurnB;
-        public Vector<float> ExpectedTurnInput;
+        public Vector3Wide ExpectedRotationA;
+        public Vector3Wide ExpectedRotationB;
+        public Vector3Wide ExpectedRotationInput;
         public QuaternionWide PreviousA;
         public QuaternionWide PreviousB;
         public QuaternionWide PreviousInput;
@@ -247,19 +247,19 @@ namespace BepuPhysics.Constraints
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Vector<float> MeasureTurn(in QuaternionWide orientation, in QuaternionWide inverseHousing, in Vector3Wide worldAxis, in BodyVelocityWide wsv, in BodyVelocityWide wsvHousing,
-            in Vector<float> expectedTurn, in Vector<float> previousDt, ref QuaternionWide previousOrientation)
+            in Vector3Wide expectedRotation, in Vector<float> previousDt, ref QuaternionWide previousOrientation)
         {
             QuaternionWide.ConcatenateWithoutOverlap(orientation, inverseHousing, out var relativeOrientation);
             QuaternionWide.TransformWithoutOverlap(worldAxis, inverseHousing, out var axis);
-            return ShaftRotation.MeasureTurn(relativeOrientation, axis, expectedTurn, GetExpectedTurn(worldAxis, wsv, wsvHousing, previousDt), ref previousOrientation);
+            return ShaftRotation.MeasureTurn(relativeOrientation, axis, expectedRotation, GetExpectedRotation(inverseHousing, wsv, wsvHousing, previousDt), ref previousOrientation);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static Vector<float> GetExpectedTurn(in Vector3Wide worldAxis, in BodyVelocityWide wsv, in BodyVelocityWide wsvHousing, in Vector<float> dt)
+        static Vector3Wide GetExpectedRotation(in QuaternionWide inverseHousing, in BodyVelocityWide wsv, in BodyVelocityWide wsvHousing, in Vector<float> dt)
         {
             Vector3Wide.Subtract(wsv.Angular, wsvHousing.Angular, out var relativeVelocity);
-            Vector3Wide.Dot(relativeVelocity, worldAxis, out var spin);
-            return spin * dt;
+            QuaternionWide.TransformWithoutOverlap(relativeVelocity * dt, inverseHousing, out var rotation);
+            return rotation;
         }
 
         public static void WarmStart(
@@ -275,9 +275,9 @@ namespace BepuPhysics.Constraints
             //The warm start runs exactly once per substep with up to date poses, so this is where the shafts' actual motion is measured.
             QuaternionWide.Conjugate(orientationD, out var inverseHousing);
             Vector3Wide.Negate(jacobians.LockB, out var axisB);
-            var turnA = MeasureTurn(orientationA, inverseHousing, jacobians.LockA, wsvA, wsvD, prestep.ExpectedTurnA, prestep.PreviousDt, ref prestep.PreviousA);
-            var turnB = MeasureTurn(orientationB, inverseHousing, axisB, wsvB, wsvD, prestep.ExpectedTurnB, prestep.PreviousDt, ref prestep.PreviousB);
-            var turnInput = MeasureTurn(orientationC, inverseHousing, axisInput, wsvC, wsvD, prestep.ExpectedTurnInput, prestep.PreviousDt, ref prestep.PreviousInput);
+            var turnA = MeasureTurn(orientationA, inverseHousing, jacobians.LockA, wsvA, wsvD, prestep.ExpectedRotationA, prestep.PreviousDt, ref prestep.PreviousA);
+            var turnB = MeasureTurn(orientationB, inverseHousing, axisB, wsvB, wsvD, prestep.ExpectedRotationB, prestep.PreviousDt, ref prestep.PreviousB);
+            var turnInput = MeasureTurn(orientationC, inverseHousing, axisInput, wsvC, wsvD, prestep.ExpectedRotationInput, prestep.PreviousDt, ref prestep.PreviousInput);
             prestep.PhaseError = ShaftRotation.ClampPhase(
                 prestep.PhaseError + prestep.TorqueShareA * turnA + (Vector<float>.One - prestep.TorqueShareA) * turnB - turnInput / prestep.InputRatio);
 
@@ -318,10 +318,10 @@ namespace BepuPhysics.Constraints
             ApplyImpulses(jacobians, inertiaA, inertiaB, inertiaC, inertiaD, gearChange, lockChange, ref wsvA, ref wsvB, ref wsvC, ref wsvD);
 
             //Until the next substep, the shafts turn with these velocities.
-            Vector3Wide.Negate(jacobians.LockB, out var axisB);
-            prestep.ExpectedTurnA = GetExpectedTurn(jacobians.LockA, wsvA, wsvD, prestep.PreviousDt);
-            prestep.ExpectedTurnB = GetExpectedTurn(axisB, wsvB, wsvD, prestep.PreviousDt);
-            prestep.ExpectedTurnInput = GetExpectedTurn(axisInput, wsvC, wsvD, prestep.PreviousDt);
+            QuaternionWide.Conjugate(orientationD, out var inverseHousing);
+            prestep.ExpectedRotationA = GetExpectedRotation(inverseHousing, wsvA, wsvD, prestep.PreviousDt);
+            prestep.ExpectedRotationB = GetExpectedRotation(inverseHousing, wsvB, wsvD, prestep.PreviousDt);
+            prestep.ExpectedRotationInput = GetExpectedRotation(inverseHousing, wsvC, wsvD, prestep.PreviousDt);
         }
 
         public static bool RequiresIncrementalSubstepUpdates => false;
