@@ -22,15 +22,19 @@ namespace BepuPhysics.Constraints
             return Vector.Min(limit, Vector.Max(-limit, phaseError));
         }
 
-        /// <summary>
-        /// Adds the whole number of revolutions that brings a turn closest to the expected one.
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static Vector<float> AddRevolutions(in Vector<float> turn, in Vector<float> expectedTurn) =>
-            turn + new Vector<float>(MathHelper.TwoPi) * Vector.Floor((expectedTurn - turn) * new Vector<float>(1f / MathHelper.TwoPi) + new Vector<float>(0.5f));
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Vector<int> IsClose(in Vector<float> turn, in Vector<float> expectedTurn) => Vector.LessThanOrEqual(Vector.Abs(turn - expectedTurn), Vector<float>.One);
+
+        /// <summary>
+        /// Adds the whole number of revolutions that brings a turn closest to the expected one, unless it is already close.
+        /// </summary>
+        /// <param name="turnPerRevolution">Turn about the shaft's axis that one more revolution about the axis of the whole rotation adds.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<float> AddRevolutions(in Vector<float> turn, in Vector<float> turnPerRevolution, in Vector<float> expectedTurn)
+        {
+            var revolutions = Vector.Floor((expectedTurn - turn) / turnPerRevolution + new Vector<float>(0.5f));
+            return Vector.ConditionalSelect(IsClose(turn, expectedTurn), turn, turn + turnPerRevolution * revolutions);
+        }
 
         /// <summary>
         /// Computes the turn of a shaft about its axis since the previous call, and stores the current orientation for the next one.
@@ -50,13 +54,15 @@ namespace BepuPhysics.Constraints
                 previousOrientation.Z * previousOrientation.Z + previousOrientation.W * previousOrientation.W, Vector<float>.Zero);
             previousOrientation = orientation;
 
-            //turn = 2 * atan2(dot(change.XYZ, axis), change.W). The sign of the quaternion is irrelevant, so keep W nonnegative.
-            var sine = change.X * axis.X + change.Y * axis.Y + change.Z * axis.Z;
-            sine = Vector.ConditionalSelect(Vector.LessThan(change.W, Vector<float>.Zero), -sine, sine);
+            //The shaft can swing while it spins, so the whole rotation is measured first: its angle is 2 * atan2(|change.XYZ|, change.W), and the sign of the quaternion is irrelevant.
+            //The part of the angular velocity along the shaft's axis stays constant while a constant angular velocity rotates the body,
+            //so the turn about the axis is the angle times the dot product of both axes. The twist of the rotation is not the same thing.
+            var axialSine = change.X * axis.X + change.Y * axis.Y + change.Z * axis.Z;
+            axialSine = Vector.ConditionalSelect(Vector.LessThan(change.W, Vector<float>.Zero), -axialSine, axialSine);
+            var sine = Vector.SquareRoot(change.X * change.X + change.Y * change.Y + change.Z * change.Z);
             var cosine = Vector.Abs(change.W);
-            var absSine = Vector.Abs(sine);
-            var useReciprocal = Vector.GreaterThan(absSine, cosine);
-            var x = Vector.Min(absSine, cosine) / Vector.Max(new Vector<float>(1e-20f), Vector.Max(absSine, cosine));
+            var useReciprocal = Vector.GreaterThan(sine, cosine);
+            var x = Vector.Min(sine, cosine) / Vector.Max(new Vector<float>(1e-20f), Vector.Max(sine, cosine));
             //Polynomial approximation of atan on [0, 1], Abramowitz and Stegun 4.4.49. Maximum error is about 2e-8.
             var x2 = x * x;
             var p = new Vector<float>(0.0028662257f);
@@ -69,11 +75,16 @@ namespace BepuPhysics.Constraints
             p = p * x2 - new Vector<float>(0.3333314528f);
             var halfTurn = x + x * x2 * p;
             halfTurn = Vector.ConditionalSelect(useReciprocal, new Vector<float>(MathHelper.PiOver2) - halfTurn, halfTurn);
-            var turn = new Vector<float>(2f) * Vector.ConditionalSelect(Vector.LessThan(sine, Vector<float>.Zero), -halfTurn, halfTurn);
+            var isTiny = Vector.LessThan(sine, new Vector<float>(1e-10f));
+            var alignment = axialSine / Vector.ConditionalSelect(isTiny, Vector<float>.One, sine);
+            var turn = new Vector<float>(2f) * Vector.ConditionalSelect(isTiny, axialSine, halfTurn * alignment);
 
-            //The orientations only determine the turn up to whole revolutions.
-            var turnLikeSolved = AddRevolutions(turn, solvedTurn);
-            var turnLikeCurrent = AddRevolutions(turn, currentTurn);
+            //The orientations only determine the rotation up to whole revolutions about its axis.
+            //After almost exactly a whole revolution, that axis is mostly rounding error. Assume then that it is the shaft's axis.
+            var hasAxis = Vector.BitwiseAnd(Vector.GreaterThan(sine, new Vector<float>(1e-3f)), Vector.GreaterThan(Vector.Abs(alignment), new Vector<float>(1e-3f)));
+            var turnPerRevolution = new Vector<float>(MathHelper.TwoPi) * Vector.ConditionalSelect(hasAxis, alignment, Vector<float>.One);
+            var turnLikeSolved = AddRevolutions(turn, turnPerRevolution, solvedTurn);
+            var turnLikeCurrent = AddRevolutions(turn, turnPerRevolution, currentTurn);
             //The current velocity alone is not enough: if something from the outside changed it since the last timestep, it says nothing about how the shaft got here.
             //If the shaft moved like neither of them, it was moved from the outside rather than by its own velocity. That should not wind up the gears.
             turn = Vector.ConditionalSelect(IsClose(turnLikeSolved, solvedTurn), turnLikeSolved,

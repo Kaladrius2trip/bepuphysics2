@@ -137,4 +137,34 @@ public class GearMeshTests
         Assert.InRange(gearDescription.PhaseError, -0.01f, 0.01f);
         Assert.InRange(planetaryDescription.PhaseError, -0.01f, 0.01f);
     }
+
+    /// <summary>
+    /// A shaft that also swings turns about its axis exactly as far as its velocity along that axis says.
+    /// </summary>
+    [Theory]
+    [InlineData(60, 60)]
+    [InlineData(60, 100)]
+    [InlineData(-60, 30)]
+    [InlineData(5, 120)]
+    [InlineData(200, 150)]
+    public void SwingingAShaftDoesNotChangeItsPhase(float spin, float swing)
+    {
+        using var rig = new ShaftRig(1);
+        var solver = rig.Simulation.Solver;
+        BodyHandle a = rig.Shaft(1), b = rig.Shaft(1), c = rig.Shaft(1), d = rig.Shaft(1), carrier = rig.Shaft(1);
+        var springs = new SpringSettings(5, 1);
+        var gear = solver.Add(a, b, new GearConstraint { LocalAxisA = X, LocalAxisB = X, Ratio = 1, SpringSettings = springs });
+        var planetaryGear = solver.Add(c, d, carrier, new PlanetaryGearConstraint { LocalAxisA = X, LocalAxisB = X, LocalAxisC = X, TeethA = 1, TeethB = 1, SpringSettings = springs });
+        foreach (var shaft in new[] { a, b, c, d, carrier })
+            rig.Simulation.Bodies[shaft].Velocity.Angular = X * spin;
+        rig.Simulation.Bodies[a].Velocity.Angular.Y = swing;
+        rig.Simulation.Bodies[carrier].Velocity.Angular.Y = swing;
+        //The first timestep only stores where the shafts are, the second one measures how far they turned.
+        rig.Run(2 * Dt);
+        solver.GetDescription(gear, out GearConstraint gearDescription);
+        solver.GetDescription(planetaryGear, out PlanetaryGearConstraint planetaryDescription);
+        output.WriteLine($"phase errors {gearDescription.PhaseError}, {planetaryDescription.PhaseError}");
+        Assert.InRange(gearDescription.PhaseError, -0.001f, 0.001f);
+        Assert.InRange(planetaryDescription.PhaseError, -0.001f, 0.001f);
+    }
 }
