@@ -6,7 +6,7 @@ using BepuPhysics.Constraints;
 
 namespace Demos.Demos.Cars;
 
-struct CarBodyProperties
+public struct CarBodyProperties
 {
     public SubgroupCollisionFilter Filter;
     public float Friction;
@@ -15,7 +15,7 @@ struct CarBodyProperties
 /// <summary>
 /// For the car demo, we want both wheel-body collision filtering and different friction for wheels versus the car body.
 /// </summary>
-struct CarCallbacks : INarrowPhaseCallbacks
+public struct CarCallbacks : INarrowPhaseCallbacks
 {
     public CollidableProperty<CarBodyProperties> Properties;
     public void Initialize(Simulation simulation)

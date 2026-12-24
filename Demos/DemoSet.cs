@@ -73,6 +73,9 @@ public class DemoSet
         AddOption<CustomVoxelCollidableDemo>();
         AddOption<BlockChainDemo>();
         AddOption<SponsorDemo>();
+        AddOption<DifferentialDemo>();
+        AddOption<DifferentialCarDemo>();
+        AddOption<DifferentialSandboxDemo>();
     }
 
     public int Count { get { return options.Count; } }
