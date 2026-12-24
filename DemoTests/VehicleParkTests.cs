@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using BepuPhysics;
+using BepuPhysics.Collidables;
 using BepuUtilities;
 using DemoRenderer;
 using Demos.Demos;
@@ -254,6 +255,72 @@ public class VehicleParkTests(ITestOutputHelper output)
                 Assert.True(failure == null, failure);
         }
         output.WriteLine($"{vehicle.Name} moved on by up to {farthest:0.0} because of {other.Name}");
+    }
+
+    /// <summary>
+    /// The truck with its trailer is longer than the radius of its curves, so in a curve the trailer is placed far beside the course.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void TrailerIsPutBackClearOfOthersInCurves(int otherIndex)
+    {
+        using var demo = Create(out var camera);
+        demo.SwitchTo(3, camera);
+        var vehicle = demo.ActiveVehicle;
+        var other = demo.Vehicles[otherIndex];
+        var course = vehicle.Course;
+        for (var distance = 0f; distance < course.Length; distance += 40)
+        {
+            //Beside and behind the place where the truck would stand.
+            foreach (var (side, back) in new[] { (0f, -60f), (-20, -60), (20, -60), (-35, -40), (35, -40) })
+            {
+                var pose = course.GetPose(distance, other.RideHeight * 1.2f);
+                pose.Position += QuaternionEx.Transform(new Vector3(side, 0, back), pose.Orientation);
+                pose.Position.Y = Arena.JumpPosition.Y + 40;
+                other.Place(pose);
+                vehicle.Place(course.GetPose(distance, 5 * vehicle.WheelBase));
+                demo.PutBack();
+                var otherBounds = GetPartBounds(demo, other);
+                foreach (var a in GetPartBounds(demo, vehicle))
+                {
+                    foreach (var b in otherBounds)
+                        Assert.False(a.Min.X < b.Max.X && a.Max.X > b.Min.X && a.Min.Z < b.Max.Z && a.Max.Z > b.Min.Z, $"The truck or its trailer overlaps {other.Name} at {distance}, {side}, {back}.");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the bounds of every convex piece. Those of a whole compound would include the gaps between them.
+    /// </summary>
+    static List<(Vector3 Min, Vector3 Max)> GetPartBounds(VehicleParkDemo demo, Vehicle vehicle)
+    {
+        var result = new List<(Vector3, Vector3)>();
+        var shapes = demo.Simulation.Shapes;
+        void Add(TypedIndex shape, RigidPose pose)
+        {
+            if (shape.Type == Compound.Id)
+            {
+                ref var children = ref shapes.GetShape<Compound>(shape.Index).Children;
+                for (int i = 0; i < children.Length; ++i)
+                {
+                    RigidPose.MultiplyWithoutOverlap(children[i].AsPose(), pose, out var childPose);
+                    Add(children[i].ShapeIndex, childPose);
+                }
+                return;
+            }
+            shapes[shape.Type].ComputeBounds(shape.Index, pose, out var min, out var max);
+            result.Add((min, max));
+        }
+        foreach (var (handle, _) in vehicle.Bodies)
+        {
+            var body = demo.Simulation.Bodies[handle];
+            if (body.Collidable.Shape.Exists)
+                Add(body.Collidable.Shape, body.Pose);
+        }
+        return result;
     }
 
     /// <summary>

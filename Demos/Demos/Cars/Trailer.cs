@@ -40,7 +40,7 @@ public sealed class Trailer
     /// </summary>
     public static readonly Vector3 HitchOnBed = new(0, MonsterTruck.RideHeight + HitchOnTruck.Y - RideHeight, 33);
     /// <summary>
-    /// Largest angle between the truck and the trailer. A bit more, and the bed would hit a wheel of the truck.
+    /// Largest angle between the truck and the trailer. It keeps the bed about 10 degrees away from the rear wheels of the truck.
     /// </summary>
     const float MaximumHitchAngle = 1.13f;
 

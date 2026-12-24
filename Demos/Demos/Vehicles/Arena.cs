@@ -11,7 +11,7 @@ using Demos.Demos.Cars;
 namespace Demos.Demos.Vehicles;
 
 /// <summary>
-/// Obstacles for the tractor and for the monster truck on the plain beside the <see cref="RcTrack"/>. One unit is 10 cm.
+/// Obstacles for the tractor and for the monster trucks, with and without a trailer, on the plain beside the <see cref="RcTrack"/>. One unit is 10 cm.
 /// </summary>
 public sealed class Arena
 {
