@@ -190,9 +190,9 @@ public sealed class TractorVehicle : Vehicle
             var (preload, bias) = DifferentialStands.LockSettings[lockMode];
             tractor.SetLock(simulation, preload, bias);
         }
-        if (input.WasPushed(Key.Number4))
-            leftOnIce = !leftOnIce;
         if (input.WasPushed(Key.Number5))
+            leftOnIce = !leftOnIce;
+        if (input.WasPushed(Key.Number6))
             rightOnIce = !rightOnIce;
         properties[tractor.BackLeftWheel.Wheel].Friction = leftOnIce ? IceFriction : GripFriction;
         properties[tractor.BackRightWheel.Wheel].Friction = rightOnIce ? IceFriction : GripFriction;
@@ -201,7 +201,7 @@ public sealed class TractorVehicle : Vehicle
     public override void GetStatus(List<string> lines)
     {
         var torques = DifferentialTorques.Read(simulation, tractor.Differential, VehicleParkDemo.StepDuration / simulation.Solver.SubstepCount);
-        lines.Add($"G: differential (now {DifferentialStands.LockNames[lockMode]}), 4/5: ice under the left/right rear wheel (now {(leftOnIce ? "ice" : "grip")}/{(rightOnIce ? "ice" : "grip")}).");
+        lines.Add($"G: differential (now {DifferentialStands.LockNames[lockMode]}), 5/6: ice under the left/right rear wheel (now {(leftOnIce ? "ice" : "grip")}/{(rightOnIce ? "ice" : "grip")}).");
         lines.Add($"Rear wheels: left {tractor.GetWheelSpin(simulation, tractor.BackLeftWheel.Wheel):0.0} rad/s with {torques.OutputA / tractor.TorqueScale:0.0} torque, " +
             $"right {tractor.GetWheelSpin(simulation, tractor.BackRightWheel.Wheel):0.0} rad/s with {torques.OutputB / tractor.TorqueScale:0.0}. " +
             "Red: driveshaft, yellow: ring gear and cage, green: spider gears, blue/white: left/right half shaft.");
@@ -219,7 +219,7 @@ public sealed class TractorVehicle : Vehicle
     }
 }
 
-public sealed class MonsterTruckVehicle : Vehicle
+public class MonsterTruckVehicle : Vehicle
 {
     readonly MonsterTruck truck;
     readonly MonsterTruckModel model;
@@ -234,11 +234,16 @@ public sealed class MonsterTruckVehicle : Vehicle
     };
     static readonly float[] frequencies = { 0.6f, 0.8f, 0.95f, 1.1f, 1.3f, 1.6f, 2, 2.5f }, dampings = { 0.1f, 0.2f, 0.35f, 0.5f, 0.7f, 1 };
 
-    public MonsterTruckVehicle(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, Tires tires) : base(simulation, tires, Arena.TruckCourse)
+    public MonsterTruckVehicle(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, Tires tires) : this(simulation, pool, properties, tires, Arena.TruckCourse, MonsterTruckModel.Blue) =>
+        SetSoft(true);
+
+    /// <summary>
+    /// Creates the truck with rigid tires, so that a derived class can add its own wheels before it calls <see cref="Vehicle.SetSoft"/>.
+    /// </summary>
+    protected MonsterTruckVehicle(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, Tires tires, Course course, Vector3 paint) : base(simulation, tires, course)
     {
         truck = new MonsterTruck(simulation, pool, properties, Course.GetPose(0, RideHeight));
-        model = new MonsterTruckModel(truck, simulation, pool);
-        SetSoft(true);
+        model = new MonsterTruckModel(truck, simulation, pool, paint);
         getPose = handle => simulation.Bodies[handle].Pose;
     }
 
@@ -312,5 +317,91 @@ public sealed class MonsterTruckVehicle : Vehicle
         add(new Vector3(7.5f, 5.5f, z), "shocks");
         add(new Vector3(0, -0.5f, z * 0.4f), "driveshaft");
         add(new Vector3(-6, -5.5f, z * 0.6f), "links");
+    }
+}
+
+/// <summary>
+/// A second monster truck that pulls a <see cref="Cars.Trailer"/> full of crates.
+/// </summary>
+public sealed class TruckWithTrailerVehicle : MonsterTruckVehicle
+{
+    readonly Trailer trailer;
+    readonly TrailerModel trailerModel;
+    readonly List<(BodyHandle Body, RigidPose Pose)> bodies = new();
+    Func<BodyHandle, RigidPose> getPose;
+    float stepWeight = 1;
+    const int HitchView = 1, SpringView = 2, LoadView = 3;
+    static readonly VehicleView[] views =
+    {
+        new("behind", new(0, 2, -28), 125, -0.6f, 0.25f),
+        new("hitch", new(0, -2, 30), 48, MathF.PI * 0.5f + 0.3f, 0.3f),
+        new("leaf springs", new(Trailer.SpringX - 1, -4, Trailer.AxlePosition.Z), 29, -0.65f, -0.08f),
+        new("load", new(0, 5, 0), 62, 0.5f, 0.65f),
+    };
+
+    public TruckWithTrailerVehicle(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, Tires tires) : base(simulation, pool, properties, tires, Arena.TrailerCourse, MonsterTruckModel.Black)
+    {
+        trailer = new Trailer(simulation, pool, properties, Chassis);
+        trailerModel = new TrailerModel(trailer, Chassis, simulation, pool);
+        bodies.AddRange(Truck.Bodies);
+        bodies.AddRange(trailer.Bodies);
+        getPose = handle => simulation.Bodies[handle].Pose;
+        SetSoft(true);
+    }
+
+    public Trailer Trailer => trailer;
+    public override string Name => "TRUCK WITH TRAILER";
+    public override IReadOnlyList<(BodyHandle Body, RigidPose Pose)> Bodies => bodies;
+    public override int WheelCount => 6;
+    public override BodyHandle GetWheel(int index) => index < 4 ? base.GetWheel(index) : trailer.GetWheel(index - 4);
+    protected override TireDescription GetTireDescription(int index) => index < 4 ? base.GetTireDescription(index) : Trailer.CreateTireDescription();
+    public override ReadOnlySpan<VehicleView> Views => views;
+    public override RigidPose GetViewPose(int view) => view == 0 ? DrawnPose : getPose(trailer.Bed);
+
+    public override void Drive(float throttle, float steeringAngle, bool brake, float dt)
+    {
+        base.Drive(throttle, steeringAngle, brake, dt);
+        trailer.Brake(brake);
+    }
+
+    /// <summary>
+    /// Also straightens the trailer and loads all crates again.
+    /// </summary>
+    public override void Place(in RigidPose pose)
+    {
+        Move(simulation, bodies, pose);
+        Truck.ResetSteering();
+    }
+
+    public override void Interpolate(PoseHistory poses)
+    {
+        base.Interpolate(poses);
+        getPose = poses.Get;
+        stepWeight = poses.Weight;
+    }
+
+    public override void Draw(Renderer renderer, bool showBody)
+    {
+        base.Draw(renderer, showBody);
+        trailerModel.Draw(renderer, tires, Soft, getPose, stepWeight);
+    }
+
+    public override void GetStatus(List<string> lines)
+    {
+        base.GetStatus(lines);
+        lines.Add($"Trailer: {trailer.CountLoadedCrates()} of {Trailer.CrateCount} crates (R loads them again), {trailer.GetHitchAngle(Chassis) * 180 / MathF.PI:0} degrees at the hitch, travel of the leaf springs {trailer.GetTravel(0) * 10:0}, {trailer.GetTravel(1) * 10:0} cm.");
+    }
+
+    public override void GetLabels(int view, Action<Vector3, string> add)
+    {
+        if (view == HitchView)
+            add(Trailer.HitchOnBed + new Vector3(0, 3, 0), "ball hitch");
+        else if (view == SpringView)
+        {
+            add(new Vector3(Trailer.SpringX, -5.5f, Trailer.AxlePosition.Z + 6), "leaf spring");
+            add(new Vector3(Trailer.SpringX, -4, Trailer.AxlePosition.Z - 10), "shackle");
+        }
+        else if (view == LoadView)
+            add(new Vector3(0, 16, 0), "crates");
     }
 }

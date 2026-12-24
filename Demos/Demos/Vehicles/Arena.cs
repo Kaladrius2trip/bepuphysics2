@@ -19,7 +19,7 @@ public sealed class Arena
     /// <summary>
     /// The two straights of each course.
     /// </summary>
-    const float TractorX = -190, TractorReturnX = -320, TruckX = 270, TruckReturnX = 420;
+    const float TractorX = -190, TractorReturnX = -320, TruckX = 270, TruckReturnX = 420, TrailerX = 560, TrailerReturnX = 710;
 
     public static readonly Course TractorCourse = new StadiumCourse(TractorX, TractorReturnX, 0, 430, Ground, (_, _) => 30);
     public static readonly Course TruckCourse = new StadiumCourse(TruckX, TruckReturnX, -60, 720, Ground, (point, returning) => (returning, point.Z) switch
@@ -35,12 +35,24 @@ public sealed class Arena
     });
 
     /// <summary>
+    /// A gentler course, on which a careful driver keeps the load.
+    /// </summary>
+    public static readonly Course TrailerCourse = new StadiumCourse(TrailerX, TrailerReturnX, -60, 560, Ground, (point, returning) => (returning, point.Z) switch
+    {
+        (false, > 0 and < 190) => 40,
+        (false, > 240 and < 500) => 55,
+        (true, > 60 and < 480) => 45,
+        _ => 38
+    });
+
+    /// <summary>
     /// Middle of the row of cars.
     /// </summary>
     public static readonly Vector3 CarsPosition = new(TruckX, Ground, 270);
     public static readonly Vector3 JumpPosition = new(TruckX, Ground, 470);
     public static readonly Vector3 WallPosition = new(TruckReturnX, Ground, 320);
     public static readonly Vector3 MoundsPosition = new(TruckReturnX, Ground, 520);
+    public static readonly Vector3 TrailerBumpsPosition = new(TrailerX, Ground, 110);
     public static readonly Vector3 BouldersPosition = new(TruckReturnX, Ground, 140);
 
     readonly Simulation simulation;
@@ -79,6 +91,7 @@ public sealed class Arena
         carModel = new CrushableCar.Model(pool);
         AddTractorObstacles();
         AddTruckObstacles();
+        AddTrailerObstacles();
     }
 
     void AddTractorObstacles()
@@ -167,6 +180,20 @@ public sealed class Arena
             position.Y = Ground + 2 + 3.5f * random.NextSingle() - size;
             AddStatic(new Sphere(size), position, stone * (0.8f + 0.5f * random.NextSingle()));
         }
+    }
+
+    void AddTrailerObstacles()
+    {
+        //Bumps under the left and the right wheels in turn, for the leaf springs.
+        for (int i = 0; i < 6; ++i)
+            AddMound(TrailerX + (i % 2 * 2 - 1) * Trailer.HalfTrack, 50 + i * 24, 18, 2.2f, 14);
+        //A hill to pull the load over.
+        AddSlope(TrailerX, 60, 270, -0.5f, 350, 14, dirt);
+        AddSlope(TrailerX, 60, 350, 14, 390, 14, dirt);
+        AddSlope(TrailerX, 60, 390, 14, 470, -0.5f, dirt);
+        //Low waves across the whole way back.
+        for (int i = 0; i < 9; ++i)
+            AddMound(TrailerReturnX, 420 - i * 38, 60, 1.5f, 20);
     }
 
     /// <summary>

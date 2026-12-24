@@ -215,7 +215,7 @@ public sealed class PlaceFinder(Simulation simulation, BufferPool pool)
         ignoredBodies.Clear();
         RigidPose.Invert(vehicle.Bodies[0].Pose, out var inverseStart);
         var wheels = new HashSet<int>();
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < vehicle.WheelCount; ++i)
             wheels.Add(vehicle.GetWheel(i).Value);
         foreach (var (handle, start) in vehicle.Bodies)
         {

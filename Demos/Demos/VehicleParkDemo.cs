@@ -17,7 +17,7 @@ namespace Demos.Demos;
 
 /// <summary>
 /// One scene with all vehicles, between which the player can switch: the remote controlled car on its <see cref="RcTrack"/>, the tractor next to the stands of <see cref="DifferentialSandboxDemo"/>,
-/// and a monster truck with an <see cref="Arena"/> of its own. One unit is 10 cm, so the small car really is small beside the others.
+/// a monster truck with an <see cref="Arena"/> of its own, and another one that pulls a <see cref="Trailer"/> with crates. One unit is 10 cm, so the small car really is small beside the others.
 /// </summary>
 public class VehicleParkDemo : Demo
 {
@@ -53,7 +53,7 @@ public class VehicleParkDemo : Demo
     int frameCount, stepCount;
 
     /// <summary>
-    /// The remote controlled car, the tractor and the monster truck.
+    /// The remote controlled car, the tractor, the monster truck and the one with the trailer.
     /// </summary>
     public ReadOnlySpan<Vehicle> Vehicles => vehicles;
     public Vehicle ActiveVehicle => vehicles[active];
@@ -109,7 +109,8 @@ public class VehicleParkDemo : Demo
         [
             new RcCarVehicle(Simulation, BufferPool, properties, tires),
             new TractorVehicle(Simulation, BufferPool, properties, tires),
-            new MonsterTruckVehicle(Simulation, BufferPool, properties, tires)
+            new MonsterTruckVehicle(Simulation, BufferPool, properties, tires),
+            new TruckWithTrailerVehicle(Simulation, BufferPool, properties, tires)
         ];
         //The first frame can be too short for a timestep.
         foreach (var vehicle in vehicles)
@@ -146,7 +147,7 @@ public class VehicleParkDemo : Demo
     {
         view = index;
         var description = ActiveVehicle.Views[view];
-        follow.Heading = GetHeading(ActiveVehicle.DrawnPose);
+        follow.Heading = GetHeading(ActiveVehicle.GetViewPose(view));
         follow.Focus = GetCameraTarget();
         follow.Velocity = ActiveVehicle.Body.Velocity.Linear;
         camera.Yaw = MathF.PI - follow.Heading + description.Yaw;
@@ -156,7 +157,7 @@ public class VehicleParkDemo : Demo
     /// <summary>
     /// Point that the camera should look at. It moves and turns with the vehicle, but doesn't pitch or roll.
     /// </summary>
-    Vector3 GetCameraTarget() => ActiveVehicle.DrawnPose.Position + QuaternionEx.Transform(ActiveVehicle.Views[view].Focus, QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, follow.Heading));
+    Vector3 GetCameraTarget() => ActiveVehicle.GetViewPose(view).Position + QuaternionEx.Transform(ActiveVehicle.Views[view].Focus, QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, follow.Heading));
 
     void UpdateCamera(Camera camera, float dt)
     {
@@ -167,7 +168,7 @@ public class VehicleParkDemo : Demo
             return;
         }
         var vehicle = ActiveVehicle;
-        follow.Turn(camera, GetHeading(vehicle.DrawnPose), view == 0 ? 2.5f : 6, dt);
+        follow.Turn(camera, GetHeading(vehicle.GetViewPose(view)), view == 0 ? 2.5f : 6, dt);
         follow.Follow(GetCameraTarget(), vehicle.Body.Velocity.Linear, 5, 7, 10 * vehicle.WheelBase, dt);
         var position = follow.Focus + camera.Backward * vehicle.Views[view].Distance;
         position.Y = MathF.Max(position.Y, MathF.Max(RcTrack.PlainHeight, RcTrack.GetHeight(position.X, position.Z)) + 0.3f);
@@ -406,6 +407,7 @@ public class VehicleParkDemo : Demo
         Sign(Arena.JumpPosition + new Vector3(0, 34, 0), "JUMP");
         Sign(Arena.WallPosition + new Vector3(0, 48, 0), "WALL");
         Sign(Arena.MoundsPosition + new Vector3(0, 28, 0), "MOUNDS: THE AXLES TILT");
+        Sign(Arena.TrailerBumpsPosition + new Vector3(0, 28, 0), "BUMPS FOR THE LEAF SPRINGS");
         Sign(Arena.BouldersPosition + new Vector3(0, 28, 0), "BOULDERS");
         stands.DrawLabels(renderer, camera, text, font);
         if (!followVehicle)
@@ -414,7 +416,7 @@ public class VehicleParkDemo : Demo
         var labelHeight = vehicle.Views[view].Distance * 0.0225f;
         vehicle.GetLabels(view, (local, label) =>
         {
-            RigidPose.Transform(local, vehicle.DrawnPose, out var position);
+            RigidPose.Transform(local, vehicle.GetViewPose(view), out var position);
             Label(position, labelHeight, label);
         });
     }
@@ -429,7 +431,7 @@ public class VehicleParkDemo : Demo
     {
         var vehicle = ActiveVehicle;
         lines.Clear();
-        lines.Add($"{vehicle.Name}, {MathF.Abs(vehicle.Speed) * 0.36f:0} km/h{(Touring ? ", drives on its own" : "")}{(vehicle.Body.Awake ? "" : ", asleep")}. 1: RC car, 2: tractor, 3: monster truck, N: next.");
+        lines.Add($"{vehicle.Name}, {MathF.Abs(vehicle.Speed) * 0.36f:0} km/h{(Touring ? ", drives on its own" : "")}{(vehicle.Body.Awake ? "" : ", asleep")}. 1: RC car, 2: tractor, 3: monster truck, 4: truck with trailer, N: next.");
         lines.Add("Arrow keys: drive and steer, Space: brake, R: back onto the wheels, T: drive the course on its own, X: repair the cars and the wall.");
         lines.Add($"C: camera follows or flies freely, V: next view (now {(followVehicle ? vehicle.Views[view].Name : "free")}), B: body, F: tires (now {(vehicle.Soft ? "soft" : "rigid")}), H: labels, P: speed of time (now {(speedIndex == 0 ? "real" : $"{speeds[speedIndex]:0.##} of real")}).");
 #if OPENGL
