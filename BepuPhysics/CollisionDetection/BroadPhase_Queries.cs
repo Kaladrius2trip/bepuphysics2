@@ -107,11 +107,13 @@ namespace BepuPhysics.CollisionDetection
         {
             public TInnerEnumerator Enumerator;
             public Buffer<CollidableReference> Leaves;
+            public bool Stopped;
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public bool LoopBody(int i)
             {
-                return Enumerator.LoopBody(Leaves[i]);
+                Stopped = !Enumerator.LoopBody(Leaves[i]);
+                return !Stopped;
             }
         }
 
@@ -127,10 +129,14 @@ namespace BepuPhysics.CollisionDetection
         {
             BoxQueryEnumerator<TOverlapEnumerator> enumerator;
             enumerator.Enumerator = overlapEnumerator;
+            enumerator.Stopped = false;
             enumerator.Leaves = ActiveLeaves;
             ActiveTree.GetOverlaps(min, max, pool, ref enumerator);
-            enumerator.Leaves = StaticLeaves;
-            StaticTree.GetOverlaps(min, max, pool, ref enumerator);
+            if (!enumerator.Stopped)
+            {
+                enumerator.Leaves = StaticLeaves;
+                StaticTree.GetOverlaps(min, max, pool, ref enumerator);
+            }
             //Enumeration could have mutated the enumerator; preserve those modifications.
             overlapEnumerator = enumerator.Enumerator;
         }
@@ -146,10 +152,14 @@ namespace BepuPhysics.CollisionDetection
         {
             BoxQueryEnumerator<TOverlapEnumerator> enumerator;
             enumerator.Enumerator = overlapEnumerator;
+            enumerator.Stopped = false;
             enumerator.Leaves = ActiveLeaves;
             ActiveTree.GetOverlaps(boundingBox, pool, ref enumerator);
-            enumerator.Leaves = StaticLeaves;
-            StaticTree.GetOverlaps(boundingBox, pool, ref enumerator);
+            if (!enumerator.Stopped)
+            {
+                enumerator.Leaves = StaticLeaves;
+                StaticTree.GetOverlaps(boundingBox, pool, ref enumerator);
+            }
             //Enumeration could have mutated the enumerator; preserve those modifications.
             overlapEnumerator = enumerator.Enumerator;
         }
