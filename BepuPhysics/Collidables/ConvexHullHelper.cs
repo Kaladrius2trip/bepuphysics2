@@ -333,16 +333,15 @@ namespace BepuPhysics.Collidables
                     var uncalibratedNormal = Vector3.Cross(ab, ac);
                     if (uncalibratedNormal.LengthSquared() < 1e-14f)
                     {
-                        //The face is degenerate.
-                        if (ab.LengthSquared() > 1e-14f)
+                        //The face is degenerate. Only the point between the other two can be ignored; the others can be corners of the hull.
+                        var abLengthSquared = ab.LengthSquared();
+                        var acLengthSquared = ac.LengthSquared();
+                        var bcLengthSquared = (c - b).LengthSquared();
+                        if (MathF.Max(abLengthSquared, MathF.Max(acLengthSquared, bcLengthSquared)) > 1e-14f)
                         {
-                            allowVertex[reducedIndices[2]] = 0;
-                            reducedIndices.FastRemoveAt(2);
-                        }
-                        else if (ac.LengthSquared() > 1e-14f)
-                        {
-                            allowVertex[reducedIndices[1]] = 0;
-                            reducedIndices.FastRemoveAt(1);
+                            var middleIndex = abLengthSquared >= acLengthSquared && abLengthSquared >= bcLengthSquared ? 2 : acLengthSquared >= bcLengthSquared ? 1 : 0;
+                            allowVertex[reducedIndices[middleIndex]] = 0;
+                            reducedIndices.FastRemoveAt(middleIndex);
                         }
                         else
                         {
@@ -514,6 +513,45 @@ namespace BepuPhysics.Collidables
                     //No need to test this edge; it's already been submitted by a different face.
                     edgeFaceCounts.Values[slotIndex]++;
                 }
+            }
+        }
+
+        /// <summary>
+        /// Finds an existing face which the new face is a part of, or, failing that, the first one that is coplanar with it.
+        /// </summary>
+        static int FindFaceToMergeWith(ref QuickList<EarlyFace> faces, ref QuickList<int> newFaceIndices, Vector3 newFaceNormal, float normalCoplanarityEpsilon)
+        {
+            var coplanarFace = -1;
+            for (int i = 0; i < faces.Count; ++i)
+            {
+                ref var face = ref faces[i];
+                var dot = Vector3.Dot(face.Normal, newFaceNormal);
+                if (coplanarFace == -1 && dot > normalCoplanarityEpsilon)
+                    coplanarFace = i;
+                //The normals of slivers are imprecise, so the same face can be found again with a normal that isn't quite coplanar.
+                //Adding it a second time would make its edges look finished, and the hull would stay open.
+                if (dot > 0.99f && face.VertexIndices.Count >= newFaceIndices.Count)
+                {
+                    var containsAll = true;
+                    for (int j = 0; j < newFaceIndices.Count && containsAll; ++j)
+                        containsAll = face.VertexIndices.Contains(newFaceIndices[j]);
+                    if (containsAll)
+                        return i;
+                }
+            }
+            return coplanarFace;
+        }
+
+        /// <summary>
+        /// Removes a face from the face counts of its edges. Used before the face is changed or deleted.
+        /// </summary>
+        static void RemoveFaceFromEdgeCounts(ref QuickList<int> faceIndices, ref QuickDictionary<EdgeEndpoints, int, EdgeEndpoints> edgeFaceCounts)
+        {
+            for (int i = 0; i < faceIndices.Count; ++i)
+            {
+                var endpoints = new EdgeEndpoints { A = faceIndices[i == 0 ? faceIndices.Count - 1 : i - 1], B = faceIndices[i] };
+                if (edgeFaceCounts.GetTableIndices(ref endpoints, out _, out var elementIndex))
+                    --edgeFaceCounts.Values[elementIndex];
             }
         }
 
@@ -820,55 +858,64 @@ namespace BepuPhysics.Collidables
                     steps.Add(new DebugStep(edgeToTest.Endpoints, rawFaceVertexIndices, faceNormal, basisX, basisY, reducedFaceIndices, -1).FillHistory(allowVertices, faces));
 #endif
                     //Degenerate face found; don't bother creating work for it.
+                    if (reducedFaceIndices.Count == 2)
+                    {
+                        //The reduction can replace an end of the edge by another vertex. The search has to go on from the edge that is left.
+                        var remainingEdge = new EdgeEndpoints { A = reducedFaceIndices[0], B = reducedFaceIndices[1] };
+                        if (Vector3.Dot(points[remainingEdge.B] - points[remainingEdge.A], edgeOffset) < 0)
+                            Helpers.Swap(ref remainingEdge.A, ref remainingEdge.B);
+                        if (!edgeFaceCounts.FindOrAllocateSlot(ref remainingEdge, pool, out var slotIndex))
+                        {
+                            edgeFaceCounts.Values[slotIndex] = 0;
+                            edgesToTest.Allocate(pool) = new EdgeToTest { Endpoints = remainingEdge, FaceNormal = edgeToTest.FaceNormal };
+                        }
+                    }
                     continue;
                 }
-                // Brute force scan all the faces to see if the new face is coplanar with any of them.
 #if DEBUG_STEPS
                 var step = new DebugStep(edgeToTest.Endpoints, rawFaceVertexIndices, faceNormal, basisX, basisY, reducedFaceIndices, faces.Count);
                 Console.WriteLine($"step count: {steps.Count}");
 #endif
-                bool mergedFace = false;
-                for (int i = 0; i < faces.Count; ++i)
+                // The new face can be a part of an existing face.
+                var mergeTarget = FindFaceToMergeWith(ref faces, ref reducedFaceIndices, faceNormal, normalCoplanarityEpsilon);
+                if (mergeTarget >= 0)
                 {
-                    ref var face = ref faces[i];
-                    if (Vector3.Dot(face.Normal, faceNormal) > normalCoplanarityEpsilon)
+                    ref var face = ref faces[mergeTarget];
+#if DEBUG_STEPS
+                    Console.WriteLine($"Merging face {mergeTarget} with new face, dot {Vector3.Dot(face.Normal, faceNormal)}:");
+                    Console.WriteLine($"Existing face:  {face.Normal}");
+                    Console.WriteLine($"Candidate:      {faceNormal}");
+#endif
+                    // The new face is coplanar with an existing face. Merge the new face into the old face.
+                    rawFaceVertexIndices.EnsureCapacity(reducedFaceIndices.Count + face.VertexIndices.Count, pool);
+                    rawFaceVertexIndices.Count = reducedFaceIndices.Count;
+                    reducedFaceIndices.Span.CopyTo(0, rawFaceVertexIndices.Span, 0, reducedFaceIndices.Count);
+                    for (int j = 0; j < face.VertexIndices.Count; ++j)
                     {
-#if DEBUG_STEPS
-                        Console.WriteLine($"Merging face {i} with new face, dot {Vector3.Dot(face.Normal, faceNormal)}:");
-                        Console.WriteLine($"Existing face:  {face.Normal}");
-                        Console.WriteLine($"Candidate:      {faceNormal}");
-#endif
-                        // The new face is coplanar with an existing face. Merge the new face into the old face.
-                        rawFaceVertexIndices.EnsureCapacity(reducedFaceIndices.Count + face.VertexIndices.Count, pool);
-                        rawFaceVertexIndices.Count = reducedFaceIndices.Count;
-                        reducedFaceIndices.Span.CopyTo(0, rawFaceVertexIndices.Span, 0, reducedFaceIndices.Count);
-                        for (int j = 0; j < face.VertexIndices.Count; ++j)
+                        var vertexIndex = face.VertexIndices[j];
+                        // Only testing the original set of reduced face indices for duplicates when merging; we know the face's point set isn't redundant.
+                        if (allowVertices[vertexIndex] != 0 && !reducedFaceIndices.Contains(vertexIndex))
                         {
-                            var vertexIndex = face.VertexIndices[j];
-                            // Only testing the original set of reduced face indices for duplicates when merging; we know the face's point set isn't redundant.
-                            if (allowVertices[vertexIndex] != 0 && !reducedFaceIndices.Contains(vertexIndex))
-                            {
-                                rawFaceVertexIndices.AllocateUnsafely() = vertexIndex;
-                            }
+                            rawFaceVertexIndices.AllocateUnsafely() = vertexIndex;
                         }
-                        // Rerun reduction for the merged face.
-#if DEBUG_STEPS
-                        step.RecordOverwrittenFace(face.VertexIndices);
-#endif
-                        face.VertexIndices.Count = 0;
-                        facePoints.Count = 0;
-                        face.VertexIndices.EnsureCapacity(rawFaceVertexIndices.Count, pool);
-                        ReduceFace(ref rawFaceVertexIndices, faceNormal, points, planeSlabEpsilonNarrow, ref facePoints, ref allowVertices, ref face.VertexIndices, ref reducedIndicesSet);
-#if DEBUG_STEPS
-                        step.UpdateForFaceMerge(rawFaceVertexIndices, face.VertexIndices, allowVertices, i);
-#endif
-                        mergedFace = true;
-
-                        // It's possible for the merged face to have invalidated a previous face that wouldn't necessarily be detected as something to merge.
-                        break;
                     }
+                    // Rerun reduction for the merged face.
+#if DEBUG_STEPS
+                    step.RecordOverwrittenFace(face.VertexIndices);
+#endif
+                    RemoveFaceFromEdgeCounts(ref face.VertexIndices, ref edgeFaceCounts);
+                    face.VertexIndices.Count = 0;
+                    facePoints.Count = 0;
+                    face.VertexIndices.EnsureCapacity(rawFaceVertexIndices.Count, pool);
+                    ReduceFace(ref rawFaceVertexIndices, faceNormal, points, planeSlabEpsilonNarrow, ref facePoints, ref allowVertices, ref face.VertexIndices, ref reducedIndicesSet);
+                    // The merged face can have edges that neither of its parts had. If they aren't tested, nothing may ever look beyond them, and the hull stays open.
+                    // Edges that have been submitted before are not submitted again.
+                    AddFaceEdgesToTestList(pool, ref face.VertexIndices, ref edgesToTest, ref edgeFaceCounts, face.Normal, mergeTarget);
+#if DEBUG_STEPS
+                    step.UpdateForFaceMerge(rawFaceVertexIndices, face.VertexIndices, allowVertices, mergeTarget);
+#endif
                 }
-                if (!mergedFace)
+                else
                 {
                     var faceCountPriorToAdd = faces.Count;
                     AddFace(ref faces, pool, faceNormal, reducedFaceIndices);
@@ -908,7 +955,7 @@ namespace BepuPhysics.Collidables
                             var endpoints = new EdgeEndpoints { A = nextIndex, B = previousIndex };
                             if (edgeFaceCounts.GetTableIndices(ref endpoints, out var tableIndex, out var elementIndex))
                             {
-                                ref var countForEdge = ref edgeFaceCounts.Values[elementIndex];
+                                --edgeFaceCounts.Values[elementIndex];
                                 if (allowVertices[endpoints.A] != 0 && allowVertices[endpoints.B] != 0)
                                 {
                                     // This edge connects still-valid vertices, and by removing a face from it, it's conceivable that we've opened a hole.
@@ -937,6 +984,7 @@ namespace BepuPhysics.Collidables
             }
 
             edgesToTest.Dispose(pool);
+            edgeFaceCounts.Dispose(pool);
             facePoints.Dispose(pool);
             reducedFaceIndices.Dispose(pool);
             reducedIndicesSet.Dispose(pool);
