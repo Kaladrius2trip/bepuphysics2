@@ -138,7 +138,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             {
                 ref var candidate = ref Unsafe.Add(ref candidates, i);
                 CandidateExists(candidate, minimumDepth, maskedContactCount, i, out var contactExists);
-                if (Vector.EqualsAny(contactExists, new Vector<int>(-int.MaxValue)))
+                if (Vector.EqualsAny(contactExists, new Vector<int>(-1)))
                 {
                     maxCandidateCount = i + 1;
                     break;
