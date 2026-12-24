@@ -297,7 +297,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                     //y = sign(localNormal.Y) * b.HalfLength
                     //pointOnCylinder = (interiorOnCylinderN.X, y, interiorOnCylinderN.Y)
                     //t = dot(localTriangleCenter - pointOnCylinder, triangleNormal) / dot(triangleNormal, localNormal)
-                    var inverseDenominator = new Vector<float>(-1f) / faceNormalADotNormal;
+                    var inverseDenominator = Vector<float>.One / faceNormalADotNormal;
                     var yOffset = localTriangleCenter.Y - capCenterBY;
                     var xOffset0 = localTriangleCenter.X - interiorOnCylinder0.X;
                     var zOffset0 = localTriangleCenter.Z - interiorOnCylinder0.Y;
@@ -307,10 +307,10 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                     var zOffset2 = localTriangleCenter.Z - interiorOnCylinder2.Y;
                     var xOffset3 = localTriangleCenter.X - interiorOnCylinder3.X;
                     var zOffset3 = localTriangleCenter.Z - interiorOnCylinder3.Y;
-                    var t0 = (xOffset0 * localNormal.X + yOffset * localNormal.Y + zOffset0 * localNormal.Z) * inverseDenominator;
-                    var t1 = (xOffset1 * localNormal.X + yOffset * localNormal.Y + zOffset1 * localNormal.Z) * inverseDenominator;
-                    var t2 = (xOffset2 * localNormal.X + yOffset * localNormal.Y + zOffset2 * localNormal.Z) * inverseDenominator;
-                    var t3 = (xOffset3 * localNormal.X + yOffset * localNormal.Y + zOffset3 * localNormal.Z) * inverseDenominator;
+                    var t0 = (xOffset0 * triangleNormal.X + yOffset * triangleNormal.Y + zOffset0 * triangleNormal.Z) * inverseDenominator;
+                    var t1 = (xOffset1 * triangleNormal.X + yOffset * triangleNormal.Y + zOffset1 * triangleNormal.Z) * inverseDenominator;
+                    var t2 = (xOffset2 * triangleNormal.X + yOffset * triangleNormal.Y + zOffset2 * triangleNormal.Z) * inverseDenominator;
+                    var t3 = (xOffset3 * triangleNormal.X + yOffset * triangleNormal.Y + zOffset3 * triangleNormal.Z) * inverseDenominator;
                     //Projecting into the triangle's *tangent space* directly.
                     //pointInTriangleTangentSpace = (dot(pointOnCylinder + localNormal * t, tangentX), dot(pointOnCylinder + localNormal * t, tangentY))
                     Vector2Wide tangentLocalNormal;
