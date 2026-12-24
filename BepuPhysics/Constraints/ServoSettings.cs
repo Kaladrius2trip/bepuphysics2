@@ -96,7 +96,7 @@ public struct ServoSettingsWide
         //Protect against division by zero. The min would handle inf, but if MaximumSpeed is 0, it turns into a NaN.
         var useFallback = Vector.LessThan(targetSpeed, new Vector<float>(1e-10f));
         scale = Vector.ConditionalSelect(useFallback, Vector<float>.One, scale);
-        Vector2Wide.Scale(errorAxis, scale * unclampedBiasSpeed, out clampedBiasVelocity);
+        Vector2Wide.Scale(errorAxis, scale * targetSpeed, out clampedBiasVelocity);
         maximumImpulse = servoSettings.MaximumForce * new Vector<float>(dt);
     }
 
@@ -124,7 +124,7 @@ public struct ServoSettingsWide
         //Protect against division by zero. The min would handle inf, but if MaximumSpeed is 0, it turns into a NaN.
         var useFallback = Vector.LessThan(targetSpeed, new Vector<float>(1e-10f));
         scale = Vector.ConditionalSelect(useFallback, Vector<float>.One, scale);
-        Vector3Wide.Scale(errorAxis, scale * unclampedBiasSpeed, out clampedBiasVelocity);
+        Vector3Wide.Scale(errorAxis, scale * targetSpeed, out clampedBiasVelocity);
         maximumImpulse = servoSettings.MaximumForce * new Vector<float>(dt);
     }
 
