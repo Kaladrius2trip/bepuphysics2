@@ -33,10 +33,12 @@ public class VehicleParkTests(ITestOutputHelper output)
     [InlineData(1, true)]
     [InlineData(2, true)]
     [InlineData(3, true)]
+    [InlineData(4, true)]
     [InlineData(0, false)]
     [InlineData(1, false)]
     [InlineData(2, false)]
     [InlineData(3, false)]
+    [InlineData(4, false)]
     public void EveryVehicleCompletesItsCourse(int index, bool soft)
     {
         using var demo = Create(out var camera);
@@ -347,6 +349,68 @@ public class VehicleParkTests(ITestOutputHelper output)
         output.WriteLine($"{vehicle.Name} passed {other.Name} after {time:0.0} s with {demo.RecoveryCount} recoveries");
         Assert.True(position >= 2 * other.WheelBase);
         Assert.InRange(demo.RecoveryCount, 0, 2);
+    }
+
+    /// <summary>
+    /// The car that consists only of constraints needs a finer simulation, but the other vehicles must not pay for it or notice when it changes.
+    /// </summary>
+    [Fact]
+    public void BothRcCarsUseTheirOwnSettings()
+    {
+        using var demo = Create(out var camera);
+        void Run(float duration)
+        {
+            for (int i = 0; i < duration / Dt; ++i)
+                demo.Update(null, camera, null, Dt);
+        }
+        var optimized = Assert.IsType<KinematicRcCarVehicle>(demo.Vehicles[0]);
+        var constrained = Assert.IsType<ConstrainedRcCarVehicle>(demo.Vehicles[4]);
+        Assert.True(constrained.JointCount > 2 * optimized.JointCount);
+        void Check(SolveDescription settings, float stepDuration)
+        {
+            Assert.Equal(settings.SubstepCount, demo.Simulation.Solver.SubstepCount);
+            Assert.Equal(settings.VelocityIterationCount, demo.Simulation.Solver.VelocityIterationCount);
+            Assert.Equal(stepDuration, demo.StepDuration);
+        }
+        Run(8);
+        foreach (var vehicle in demo.Vehicles)
+            Assert.False(vehicle.Body.Awake, $"{vehicle.Name} is awake.");
+        Check(KinematicRcCar.SolveDescription, 1 / 144f);
+
+        demo.SwitchTo(4, camera);
+        demo.Controls = new() { Drive = 1 };
+        var largestError = 0f;
+        for (int i = 0; i < 60; ++i)
+        {
+            demo.Update(null, camera, null, Dt);
+            largestError = MathF.Max(largestError, constrained.JointError);
+        }
+        output.WriteLine($"{constrained.Name}: {constrained.Speed * 0.36f:0} km/h, joints open by up to {largestError}");
+        Check(RcCar.SolveDescription, 1 / 288f);
+        Assert.InRange(constrained.Speed, 5, 200);
+        Assert.InRange(largestError, 0, 0.05f);
+
+        //The other vehicles sleep on impulses of the longer substeps. Waking them up now must not throw them into the air.
+        demo.Controls = default;
+        for (int i = 0; i < 4; ++i)
+        {
+            demo.SwitchTo(i, camera);
+            var vehicle = demo.ActiveVehicle;
+            var start = vehicle.Body.Pose.Position;
+            demo.Simulation.Awakener.AwakenBody(vehicle.Chassis);
+            var fastest = 0f;
+            for (int j = 0; j < 30; ++j)
+            {
+                demo.Update(null, camera, null, Dt);
+                fastest = MathF.Max(fastest, MathF.Abs(vehicle.Body.Velocity.Linear.Y));
+            }
+            output.WriteLine($"{vehicle.Name}: moved by {Vector3.Distance(start, vehicle.Body.Pose.Position)}, up to {fastest}");
+            Assert.InRange(MathF.Abs(vehicle.Body.Pose.Position.Y - start.Y), 0, 0.02f * vehicle.WheelBase);
+            Assert.InRange(fastest, 0, 0.5f * MathF.Sqrt(vehicle.WheelBase));
+        }
+        Run(8);
+        Assert.False(constrained.Body.Awake);
+        Check(KinematicRcCar.SolveDescription, 1 / 144f);
     }
 
     /// <summary>

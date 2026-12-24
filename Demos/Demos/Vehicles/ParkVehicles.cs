@@ -12,9 +12,12 @@ using OpenTK.Input;
 
 namespace Demos.Demos.Vehicles;
 
-public sealed class RcCarVehicle : Vehicle
+/// <summary>
+/// What both versions of the remote controlled car have in common in the park.
+/// </summary>
+public abstract class RcCarVehicle : Vehicle
 {
-    readonly KinematicRcCar car;
+    readonly RcCarBase car;
     readonly RcCarModel model;
     static readonly VehicleView[] views =
     {
@@ -23,16 +26,28 @@ public sealed class RcCarVehicle : Vehicle
         new("rear axle", new(0, 0, -1.3f), 3.4f, 0.5f, 0.45f, true),
         new("wheel", new(1.5f, 0, 1.4f), 2.8f, MathF.PI * 0.5f + 0.45f, 0.08f, true),
     };
-    static readonly float[] stiffnesses = { 0.05f, 0.07f, 0.1f, 0.15f, 0.2f, 0.3f, 0.5f, 0.7f, 1 }, dampings = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.7f, 1, 1.5f };
 
-    public RcCarVehicle(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, Tires tires) : base(simulation, tires, new RcCourse())
+    protected RcCarVehicle(RcCarBase car, Vector3 paint, Simulation simulation, BufferPool pool, Tires tires) : base(simulation, tires, new RcCourse())
     {
-        car = new KinematicRcCar(simulation, pool, properties, Course.GetPose(0, RideHeight));
-        model = new RcCarModel(car, simulation, pool);
+        this.car = car;
+        model = new RcCarModel(car, simulation, pool, paint);
         SetSoft(true);
     }
 
-    public override string Name => "RC CAR";
+    /// <summary>
+    /// Place beside the start, so that no car blocks the course for the other one.
+    /// </summary>
+    protected static RigidPose GetParkingPose(int side)
+    {
+        var pose = RcTrack.GetPose(0, 0);
+        pose.Position.X += 4 * side;
+        pose.Position.Y = RcTrack.GetHeight(pose.Position.X, pose.Position.Z) + RcCar.RideHeight;
+        return pose;
+    }
+
+    public int JointCount => car.JointCount;
+    public float JointError => car.GetJointError();
+    public override float StepDuration => car.StepDuration;
     public override BodyHandle Chassis => car.Chassis;
     public override IReadOnlyList<(BodyHandle Body, RigidPose Pose)> Bodies => car.Parts;
     public override BodyHandle GetWheel(int index) => car.GetWheel(index);
@@ -61,15 +76,10 @@ public sealed class RcCarVehicle : Vehicle
         model.Draw(renderer, tires, Soft);
     }
 
-    public override void HandleInput(Input input)
-    {
-        int stiffness = (input.WasPushed(Key.Number6) ? 1 : 0) - (input.WasPushed(Key.Number5) ? 1 : 0), damping = (input.WasPushed(Key.Number8) ? 1 : 0) - (input.WasPushed(Key.Number7) ? 1 : 0);
-        if (stiffness != 0 || damping != 0)
-            car.SetSuspension(StepValue(stiffnesses, car.SuspensionStiffness, stiffness), StepValue(dampings, car.SuspensionDamping, damping));
-    }
+    public override void HandleInput(Input input) { }
 
     public override void GetStatus(List<string> lines) =>
-        lines.Add($"5/6: springs softer/stiffer (now {car.SuspensionStiffness:0.##}), 7/8: less/more damping (now {car.SuspensionDamping:0.##}).");
+        lines.Add($"{car.Parts.Count} bodies, {car.JointCount} joints, {simulation.Solver.SubstepCount} substeps with {simulation.Solver.VelocityIterationCount} iterations.");
 
     public override void GetLabels(int view, Action<Vector3, string> add)
     {
@@ -89,6 +99,45 @@ public sealed class RcCarVehicle : Vehicle
     }
 }
 
+/// <summary>
+/// The optimized car: only the chassis, the wheels, the springs and the differentials are simulated.
+/// </summary>
+public sealed class KinematicRcCarVehicle : RcCarVehicle
+{
+    readonly KinematicRcCar car;
+    static readonly float[] stiffnesses = { 0.05f, 0.07f, 0.1f, 0.15f, 0.2f, 0.3f, 0.5f, 0.7f, 1 }, dampings = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.7f, 1, 1.5f };
+
+    public KinematicRcCarVehicle(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, Tires tires)
+        : this(new KinematicRcCar(simulation, pool, properties, GetParkingPose(1)), simulation, pool, tires) { }
+
+    KinematicRcCarVehicle(KinematicRcCar car, Simulation simulation, BufferPool pool, Tires tires) : base(car, RcCarModel.Red, simulation, pool, tires) => this.car = car;
+
+    public override string Name => "RC CAR, OPTIMIZED";
+
+    public override void HandleInput(Input input)
+    {
+        int stiffness = (input.WasPushed(Key.Number7) ? 1 : 0) - (input.WasPushed(Key.Number6) ? 1 : 0), damping = (input.WasPushed(Key.Number9) ? 1 : 0) - (input.WasPushed(Key.Number8) ? 1 : 0);
+        if (stiffness != 0 || damping != 0)
+            car.SetSuspension(StepValue(stiffnesses, car.SuspensionStiffness, stiffness), StepValue(dampings, car.SuspensionDamping, damping));
+    }
+
+    public override void GetStatus(List<string> lines)
+    {
+        base.GetStatus(lines);
+        lines.Add($"6/7: springs softer/stiffer (now {car.SuspensionStiffness:0.##}), 8/9: less/more damping (now {car.SuspensionDamping:0.##}).");
+    }
+}
+
+/// <summary>
+/// The car whose every arm, lever and shaft is a body that constraints hold. It needs a finer simulation than the rest of the park.
+/// </summary>
+public sealed class ConstrainedRcCarVehicle(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, Tires tires)
+    : RcCarVehicle(new RcCar(simulation, pool, properties, GetParkingPose(-1)), RcCarModel.Blue, simulation, pool, tires)
+{
+    public override string Name => "RC CAR, ALL CONSTRAINTS";
+    public override SolveDescription SolveDescription => RcCar.SolveDescription;
+}
+
 public sealed class TractorVehicle : Vehicle
 {
     /// <summary>
@@ -105,6 +154,8 @@ public sealed class TractorVehicle : Vehicle
     Func<BodyHandle, RigidPose> getPose;
     float stepWeight = 1;
     float steering;
+    //The first status can be shown before the first timestep.
+    float stepDuration = 1 / 144f;
     int lockMode;
     bool leftOnIce, rightOnIce;
 
@@ -152,6 +203,7 @@ public sealed class TractorVehicle : Vehicle
         if (throttle > 0 && QuaternionEx.Transform(Vector3.UnitZ, Body.Pose.Orientation).Y > 0.45f)
             throttle = 0;
         tractor.SetEngine(simulation, brake ? 0 : MathF.Sign(throttle) * 60, brake ? 30 : throttle == 0 ? 0.5f : 10 * MathF.Abs(throttle));
+        stepDuration = dt;
         var next = steering + Math.Clamp(steeringAngle - steering, -2 * dt, 2 * dt);
         if (next == steering)
             return;
@@ -190,9 +242,9 @@ public sealed class TractorVehicle : Vehicle
             var (preload, bias) = DifferentialStands.LockSettings[lockMode];
             tractor.SetLock(simulation, preload, bias);
         }
-        if (input.WasPushed(Key.Number5))
-            leftOnIce = !leftOnIce;
         if (input.WasPushed(Key.Number6))
+            leftOnIce = !leftOnIce;
+        if (input.WasPushed(Key.Number7))
             rightOnIce = !rightOnIce;
         properties[tractor.BackLeftWheel.Wheel].Friction = leftOnIce ? IceFriction : GripFriction;
         properties[tractor.BackRightWheel.Wheel].Friction = rightOnIce ? IceFriction : GripFriction;
@@ -200,8 +252,8 @@ public sealed class TractorVehicle : Vehicle
 
     public override void GetStatus(List<string> lines)
     {
-        var torques = DifferentialTorques.Read(simulation, tractor.Differential, VehicleParkDemo.StepDuration / simulation.Solver.SubstepCount);
-        lines.Add($"G: differential (now {DifferentialStands.LockNames[lockMode]}), 5/6: ice under the left/right rear wheel (now {(leftOnIce ? "ice" : "grip")}/{(rightOnIce ? "ice" : "grip")}).");
+        var torques = DifferentialTorques.Read(simulation, tractor.Differential, stepDuration / simulation.Solver.SubstepCount);
+        lines.Add($"G: differential (now {DifferentialStands.LockNames[lockMode]}), 6/7: ice under the left/right rear wheel (now {(leftOnIce ? "ice" : "grip")}/{(rightOnIce ? "ice" : "grip")}).");
         lines.Add($"Rear wheels: left {tractor.GetWheelSpin(simulation, tractor.BackLeftWheel.Wheel):0.0} rad/s with {torques.OutputA / tractor.TorqueScale:0.0} torque, " +
             $"right {tractor.GetWheelSpin(simulation, tractor.BackRightWheel.Wheel):0.0} rad/s with {torques.OutputB / tractor.TorqueScale:0.0}. " +
             "Red: driveshaft, yellow: ring gear and cage, green: spider gears, blue/white: left/right half shaft.");
@@ -292,14 +344,14 @@ public class MonsterTruckVehicle : Vehicle
     {
         if (input.WasPushed(Key.G))
             truck.SetLock(!truck.Locked);
-        int frequency = (input.WasPushed(Key.Number6) ? 1 : 0) - (input.WasPushed(Key.Number5) ? 1 : 0), damping = (input.WasPushed(Key.Number8) ? 1 : 0) - (input.WasPushed(Key.Number7) ? 1 : 0);
+        int frequency = (input.WasPushed(Key.Number7) ? 1 : 0) - (input.WasPushed(Key.Number6) ? 1 : 0), damping = (input.WasPushed(Key.Number9) ? 1 : 0) - (input.WasPushed(Key.Number8) ? 1 : 0);
         if (frequency != 0 || damping != 0)
             truck.SetSuspension(StepValue(frequencies, truck.SuspensionFrequency, frequency), StepValue(dampings, truck.SuspensionDamping, damping));
     }
 
     public override void GetStatus(List<string> lines)
     {
-        lines.Add($"5/6: springs softer/stiffer (now {truck.SuspensionFrequency:0.##} Hz), 7/8: less/more damping (now {truck.SuspensionDamping:0.##}), G: differentials (now {(truck.Locked ? "locked" : "limited slip")}).");
+        lines.Add($"6/7: springs softer/stiffer (now {truck.SuspensionFrequency:0.##} Hz), 8/9: less/more damping (now {truck.SuspensionDamping:0.##}), G: differentials (now {(truck.Locked ? "locked" : "limited slip")}).");
         string GetTravel(int corner)
         {
             var travel = truck.GetTravel(corner);

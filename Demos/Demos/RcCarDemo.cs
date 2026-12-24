@@ -113,7 +113,7 @@ public class RcCarDemo : Demo
         tiresReference.Value = tires = new Tires(Simulation) { RecordPressures = true };
         track = new RcTrack(Simulation, BufferPool);
         car = CreateCar(properties, RcTrack.GetPose(0, RcCar.RideHeight));
-        model = new RcCarModel(car, Simulation, BufferPool);
+        model = new RcCarModel(car, Simulation, BufferPool, RcCarModel.Red);
         SetSoft(true);
         StartTour(camera);
     }
