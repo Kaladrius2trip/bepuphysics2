@@ -49,6 +49,8 @@ namespace BepuPhysics
             solver.Register<CenterDistanceLimit>();
             solver.Register<GearConstraint>();
             solver.Register<PlanetaryGearConstraint>();
+            solver.Register<Differential>();
+            solver.Register<DifferentialMotor>();
 
             solver.Register<Contact1OneBody>();
             solver.Register<Contact2OneBody>();
