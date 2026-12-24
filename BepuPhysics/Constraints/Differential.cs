@@ -57,6 +57,11 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public float PhaseError;
         /// <summary>
+        /// Where the shafts were when their motion was last measured. The default value for a new constraint.
+        /// Like <see cref="PhaseError"/>, it has to be kept when an existing constraint is changed.
+        /// </summary>
+        public DifferentialShaftHistory ShaftHistory;
+        /// <summary>
         /// Stiffness and damping of the gears.
         /// </summary>
         public SpringSettings SpringSettings;
@@ -78,6 +83,7 @@ namespace BepuPhysics.Constraints
             LockPreload = 0;
             LockBias = 0;
             PhaseError = 0;
+            ShaftHistory = default;
             SpringSettings = new SpringSettings(60, 1);
         }
 
@@ -113,11 +119,10 @@ namespace BepuPhysics.Constraints
             GetFirst(ref target.LockBias) = LockBias;
             GetFirst(ref target.PhaseError) = PhaseError;
             SpringSettingsWide.WriteFirst(SpringSettings, ref target.SpringSettings);
-            //The remaining values are not part of the description. Zeroes mark them as not yet measured.
-            GetFirst(ref target.PreviousDt) = 0;
-            QuaternionWide.WriteFirst(default, ref target.PreviousA);
-            QuaternionWide.WriteFirst(default, ref target.PreviousB);
-            QuaternionWide.WriteFirst(default, ref target.PreviousInput);
+            GetFirst(ref target.PreviousDt) = ShaftHistory.SubstepDuration;
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationA, ref target.PreviousA);
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationB, ref target.PreviousB);
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationInput, ref target.PreviousInput);
         }
 
         public static void BuildDescription(ref TypeBatch batch, int bundleIndex, int innerIndex, out Differential description)
@@ -132,8 +137,23 @@ namespace BepuPhysics.Constraints
             description.LockPreload = GetFirst(ref source.LockPreload);
             description.LockBias = GetFirst(ref source.LockBias);
             description.PhaseError = GetFirst(ref source.PhaseError);
+            description.ShaftHistory.SubstepDuration = GetFirst(ref source.PreviousDt);
+            QuaternionWide.ReadFirst(source.PreviousA, out description.ShaftHistory.OrientationA);
+            QuaternionWide.ReadFirst(source.PreviousB, out description.ShaftHistory.OrientationB);
+            QuaternionWide.ReadFirst(source.PreviousInput, out description.ShaftHistory.OrientationInput);
             SpringSettingsWide.ReadFirst(source.SpringSettings, out description.SpringSettings);
         }
+    }
+
+    /// <summary>
+    /// Last measured state of the shafts of a <see cref="Differential"/>, relative to the housing. All zeroes if nothing has been measured yet.
+    /// </summary>
+    public struct DifferentialShaftHistory
+    {
+        public Quaternion OrientationA;
+        public Quaternion OrientationB;
+        public Quaternion OrientationInput;
+        public float SubstepDuration;
     }
 
     public struct DifferentialPrestepData

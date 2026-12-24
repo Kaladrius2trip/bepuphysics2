@@ -83,6 +83,14 @@ namespace BepuPhysics.Constraints
 
             //Less gear impulse means less friction, so the gear row may now have to push the other way. Very strong bias can have the same effect without a limit. Both are rare.
             var isWrong = Vector.GreaterThan(error, scale * new Vector<float>(1e-4f));
+            //If the complement vanishes completely, both rows want to control the same motion. When they disagree, no finite impulses can satisfy both,
+            //so the lower bounds used above do not give a solution: at least one of the rows has to be at its limit.
+            var wantedByLock = Vector.ConditionalSelect(Vector.GreaterThan(lockLock, minimum), gearLock * lockTarget / lockLock, gearTarget);
+            var isContradictory = Vector.GreaterThan(Vector.Abs(gearTarget - wantedByLock), new Vector<float>(1e-5f) * (Vector.Abs(gearTarget) + Vector.Abs(wantedByLock)));
+            var isSingular = Vector.BitwiseAnd(Vector.GreaterThan(gearMass, Vector<float>.Zero), Vector.LessThanOrEqual(lockComplement, lockLock * new Vector<float>(1e-6f)));
+            var hasNoSolution = Vector.BitwiseAnd(isSingular, isContradictory);
+            error = Vector.ConditionalSelect(hasNoSolution, new Vector<float>(float.MaxValue), error);
+            isWrong = Vector.BitwiseOr(isWrong, hasNoSolution);
             if (Vector.LessThanAny(isWrong, Vector<int>.Zero))
                 SolveSliding(isWrong, error, gearGear, gearLock, lockLock, gearTarget, lockTarget, effectiveMassCFMScale, maximumGear, preload, lockBias, ref gear, ref locking);
         }

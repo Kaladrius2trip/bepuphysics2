@@ -418,6 +418,30 @@ public class DifferentialTests
     }
 
     [Fact]
+    public void Motor_StallsAgainstALockItCannotBreak()
+    {
+        //Only output A can move, so the lock holds it against the motor. The motor has to stop at its limit instead of turning the output.
+        var valid = MotorSolutionIsValid(1, 0, 0, 0, 0, 0.5f, 1, 1e6f, 1e8f, 0, out var result);
+        output.WriteLine(result);
+        Assert.True(valid, result);
+        Assert.StartsWith("motor 1000000 of", result);
+
+        var random = new Random(5);
+        float Range(float minimum, float maximum) => minimum + (maximum - minimum) * random.NextSingle();
+        const int count = 100000;
+        int failures = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            float inverse = MathF.Pow(10, Range(-2, 1)), spin = Range(-10, 10), shareA = Range(0.1f, 0.9f), target = Range(-10, 10);
+            float maximum = MathF.Pow(10, Range(-2, 5)), preload = i % 4 == 0 ? 0 : MathF.Pow(10, Range(-2, 6)), bias = i % 3 == 0 ? Range(0, 1) : 0;
+            bool aMoves = i % 2 == 0;
+            if (!MotorSolutionIsValid(aMoves ? inverse : 0, aMoves ? 0 : inverse, 0, aMoves ? spin : 0, aMoves ? 0 : spin, shareA, target, maximum, preload, bias, out result) && failures++ < 5)
+                output.WriteLine($"1/I {inverse}, A moves {aMoves}, spin {spin}, share {shareA}, target {target}, preload {preload}, bias {bias}: {result}");
+        }
+        Assert.Equal(0, failures);
+    }
+
+    [Fact]
     public void Motor_NeverPushesAwayFromItsTarget()
     {
         //Friction depends on the motor. Cutting the motor to its limit also cuts the friction, and the motor may then have to push the other way.
