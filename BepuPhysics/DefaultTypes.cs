@@ -51,6 +51,8 @@ namespace BepuPhysics
             solver.Register<PlanetaryGearConstraint>();
             solver.Register<Differential>();
             solver.Register<DifferentialMotor>();
+            solver.Register<TireContact>();
+            solver.Register<TireContactOneBody>();
 
             solver.Register<Contact1OneBody>();
             solver.Register<Contact2OneBody>();
