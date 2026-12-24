@@ -202,7 +202,7 @@ namespace BepuPhysics
                 Vector3Wide.Length(localPositionA, out var radiusB);
                 Vector3Wide.Length(localRelativeLinearVelocityA, out var linearSpeed);
                 var worstCaseRadius = linearSpeed * dt + radiusB;
-                var angularExpansionB = GetAngularBoundsExpansion(Vector.SquareRoot(angularSpeedBSquared), maximumRadius + worstCaseRadius, maximumAngularExpansion + worstCaseRadius, dtWide);
+                var angularExpansionB = GetAngularBoundsExpansion(Vector.SquareRoot(angularSpeedBSquared), dtWide, maximumRadius + worstCaseRadius, maximumAngularExpansion + worstCaseRadius);
                 Vector3Wide.Subtract(minExpansion, angularExpansionB, out minExpansion);
                 Vector3Wide.Add(maxExpansion, angularExpansionB, out maxExpansion);
             }
