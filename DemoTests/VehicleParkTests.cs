@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using BepuPhysics;
+using BepuPhysics.Collidables;
 using BepuUtilities;
 using DemoRenderer;
 using Demos.Demos;
@@ -31,9 +32,11 @@ public class VehicleParkTests(ITestOutputHelper output)
     [InlineData(0, true)]
     [InlineData(1, true)]
     [InlineData(2, true)]
+    [InlineData(3, true)]
     [InlineData(0, false)]
     [InlineData(1, false)]
     [InlineData(2, false)]
+    [InlineData(3, false)]
     public void EveryVehicleCompletesItsCourse(int index, bool soft)
     {
         using var demo = Create(out var camera);
@@ -59,6 +62,58 @@ public class VehicleParkTests(ITestOutputHelper output)
         Assert.Equal(0, demo.RecoveryCount);
         Assert.InRange(smallestUp, 0.5f, 1);
         Assert.All(demo.Arena.Cars, car => Assert.InRange(car.Damage, index == 2 ? 0.8f : 0, index == 2 ? 1 : 0));
+        if (vehicle is TruckWithTrailerVehicle truck)
+            Assert.Equal(Trailer.CrateCount, truck.Trailer.CountLoadedCrates());
+    }
+
+    [Fact]
+    public void TrailerStandsAndSwingsOnItsHitch()
+    {
+        using var demo = Create(out var camera);
+        demo.SwitchTo(3, camera);
+        var vehicle = (TruckWithTrailerVehicle)demo.ActiveVehicle;
+        var trailer = vehicle.Trailer;
+        void Run(float duration)
+        {
+            for (int i = 0; i < duration / Dt; ++i)
+                demo.Update(null, camera, null, Dt);
+        }
+        float GetGap()
+        {
+            RigidPose.Transform(Trailer.HitchOnTruck, vehicle.Body.Pose, out var a);
+            RigidPose.Transform(Trailer.HitchOnBed, demo.Simulation.Bodies[trailer.Bed].Pose, out var b);
+            return Vector3.Distance(a, b);
+        }
+        Run(5);
+        var bed = demo.Simulation.Bodies[trailer.Bed].Pose;
+        output.WriteLine($"standing: bed {bed.Position.Y - RcTrack.PlainHeight}, truck {vehicle.Body.Pose.Position.Y - RcTrack.PlainHeight}, travel {trailer.GetTravel(0)} {trailer.GetTravel(1)}, up {QuaternionEx.Transform(Vector3.UnitY, bed.Orientation)}, gap {GetGap()}");
+        Assert.InRange(bed.Position.Y - RcTrack.PlainHeight, Trailer.RideHeight - 0.5f, Trailer.RideHeight + 0.5f);
+        Assert.InRange(trailer.GetTravel(0), -0.5f, 0.5f);
+        Assert.InRange(trailer.GetTravel(1), -0.5f, 0.5f);
+        Assert.Equal(Trailer.CrateCount, trailer.CountLoadedCrates());
+
+        //Tight circles forward, then backward until the trailer folds against the limit of the hitch.
+        foreach (var drive in new[] { 0.3f, -0.6f })
+        {
+            demo.PutBack();
+            demo.Controls = new() { Drive = drive, Steering = 1 };
+            float largestAngle = 0, largestGap = 0, smallestUp = 1;
+            for (int i = 0; i < 8 / Dt; ++i)
+            {
+                demo.Update(null, camera, null, Dt);
+                largestAngle = MathF.Max(largestAngle, MathF.Abs(trailer.GetHitchAngle(vehicle.Chassis)));
+                largestGap = MathF.Max(largestGap, GetGap());
+                smallestUp = MathF.Min(smallestUp, QuaternionEx.Transform(Vector3.UnitY, demo.Simulation.Bodies[trailer.Bed].Pose.Orientation).Y);
+            }
+            output.WriteLine($"drive {drive}: angle up to {largestAngle}, gap up to {largestGap}, smallest up {smallestUp}, {trailer.CountLoadedCrates()} crates, speed {vehicle.Speed}");
+            Assert.InRange(largestAngle, 0.3f, 1.3f);
+            Assert.InRange(largestGap, 0, 0.5f);
+            Assert.InRange(smallestUp, 0.8f, 1);
+        }
+        demo.Controls = default;
+        demo.PutBack();
+        Run(3);
+        Assert.Equal(Trailer.CrateCount, trailer.CountLoadedCrates());
     }
 
     [Fact]
@@ -86,7 +141,7 @@ public class VehicleParkTests(ITestOutputHelper output)
             Assert.InRange(vehicle.Speed, 10, 200);
             //The last vehicle is left behind while it drives.
             demo.Controls = default;
-            demo.SwitchTo((i + 1) % 3, camera);
+            demo.SwitchTo((i + 1) % demo.Vehicles.Length, camera);
             Run(8);
             Assert.False(vehicle.Body.Awake, $"{vehicle.Name} doesn't stop.");
             Assert.InRange(GetUp(vehicle), 0.7f, 1);
@@ -132,6 +187,7 @@ public class VehicleParkTests(ITestOutputHelper output)
     [InlineData(0, 3)]
     [InlineData(1, 8)]
     [InlineData(2, 11)]
+    [InlineData(3, 17)]
     public void VehiclesCanBePutBackAnywhereOnTheirCourse(int index, float step)
     {
         using var demo = Create(out var camera);
@@ -199,6 +255,72 @@ public class VehicleParkTests(ITestOutputHelper output)
                 Assert.True(failure == null, failure);
         }
         output.WriteLine($"{vehicle.Name} moved on by up to {farthest:0.0} because of {other.Name}");
+    }
+
+    /// <summary>
+    /// The truck with its trailer is longer than the radius of its curves, so in a curve the trailer is placed far beside the course.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void TrailerIsPutBackClearOfOthersInCurves(int otherIndex)
+    {
+        using var demo = Create(out var camera);
+        demo.SwitchTo(3, camera);
+        var vehicle = demo.ActiveVehicle;
+        var other = demo.Vehicles[otherIndex];
+        var course = vehicle.Course;
+        for (var distance = 0f; distance < course.Length; distance += 40)
+        {
+            //Beside and behind the place where the truck would stand.
+            foreach (var (side, back) in new[] { (0f, -60f), (-20, -60), (20, -60), (-35, -40), (35, -40) })
+            {
+                var pose = course.GetPose(distance, other.RideHeight * 1.2f);
+                pose.Position += QuaternionEx.Transform(new Vector3(side, 0, back), pose.Orientation);
+                pose.Position.Y = Arena.JumpPosition.Y + 40;
+                other.Place(pose);
+                vehicle.Place(course.GetPose(distance, 5 * vehicle.WheelBase));
+                demo.PutBack();
+                var otherBounds = GetPartBounds(demo, other);
+                foreach (var a in GetPartBounds(demo, vehicle))
+                {
+                    foreach (var b in otherBounds)
+                        Assert.False(a.Min.X < b.Max.X && a.Max.X > b.Min.X && a.Min.Z < b.Max.Z && a.Max.Z > b.Min.Z, $"The truck or its trailer overlaps {other.Name} at {distance}, {side}, {back}.");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets the bounds of every convex piece. Those of a whole compound would include the gaps between them.
+    /// </summary>
+    static List<(Vector3 Min, Vector3 Max)> GetPartBounds(VehicleParkDemo demo, Vehicle vehicle)
+    {
+        var result = new List<(Vector3, Vector3)>();
+        var shapes = demo.Simulation.Shapes;
+        void Add(TypedIndex shape, RigidPose pose)
+        {
+            if (shape.Type == Compound.Id)
+            {
+                ref var children = ref shapes.GetShape<Compound>(shape.Index).Children;
+                for (int i = 0; i < children.Length; ++i)
+                {
+                    RigidPose.MultiplyWithoutOverlap(children[i].AsPose(), pose, out var childPose);
+                    Add(children[i].ShapeIndex, childPose);
+                }
+                return;
+            }
+            shapes[shape.Type].ComputeBounds(shape.Index, pose, out var min, out var max);
+            result.Add((min, max));
+        }
+        foreach (var (handle, _) in vehicle.Bodies)
+        {
+            var body = demo.Simulation.Bodies[handle];
+            if (body.Collidable.Shape.Exists)
+                Add(body.Collidable.Shape, body.Pose);
+        }
+        return result;
     }
 
     /// <summary>

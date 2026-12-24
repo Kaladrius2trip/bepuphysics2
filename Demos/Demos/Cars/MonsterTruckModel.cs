@@ -13,7 +13,8 @@ namespace Demos.Demos.Cars;
 /// </summary>
 public sealed class MonsterTruckModel
 {
-    static readonly Vector3 paint = new(0.05f, 0.1f, 0.5f), flame = new(1, 0.35f, 0.02f), flameCore = new(1, 0.75f, 0.05f), frameColor = new(0.35f, 0.75f, 0.05f);
+    public static readonly Vector3 Blue = new(0.05f, 0.1f, 0.5f), Black = new(0.025f, 0.025f, 0.03f);
+    static readonly Vector3 flame = new(1, 0.35f, 0.02f), flameCore = new(1, 0.75f, 0.05f), frameColor = new(0.35f, 0.75f, 0.05f);
     static readonly Vector3 glass = new(0.015f, 0.02f, 0.03f), black = new(0.02f), darkGray = new(0.07f), chrome = new(0.6f, 0.62f, 0.65f), axleColor = new(0.3f, 0.32f, 0.35f);
 
     /// <summary>
@@ -35,7 +36,8 @@ public sealed class MonsterTruckModel
     /// </summary>
     public bool ShowBody = true;
 
-    public MonsterTruckModel(MonsterTruck truck, Simulation simulation, BufferPool pool)
+    /// <param name="paint">Color of the body.</param>
+    public MonsterTruckModel(MonsterTruck truck, Simulation simulation, BufferPool pool, Vector3 paint)
     {
         this.truck = truck;
         this.simulation = simulation;
@@ -45,7 +47,7 @@ public sealed class MonsterTruckModel
         tire = new SoftTireModel(description, new SoftTireModel.Tread(18, 0.8f, 0.7f));
         rim = RcCarModel.BuildRim(description.RimRadius, MonsterTruck.WheelWidth * 0.5f, 8, chrome).Build(pool, 5);
         frame = BuildFrame().Build(pool, 5);
-        body = BuildBody().Build(pool, 5);
+        body = BuildBody(paint).Build(pool, 5);
         axle = BuildAxle().Build(pool, 5);
     }
 
@@ -124,7 +126,7 @@ public sealed class MonsterTruckModel
         return builder;
     }
 
-    static PaintedMesh.Builder BuildBody()
+    static PaintedMesh.Builder BuildBody(Vector3 paint)
     {
         var builder = new PaintedMesh.Builder();
         //Sills and doors, hood, bed.

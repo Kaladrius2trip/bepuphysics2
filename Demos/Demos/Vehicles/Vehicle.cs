@@ -12,7 +12,7 @@ namespace Demos.Demos.Vehicles;
 /// <summary>
 /// Place from which the camera watches a vehicle.
 /// </summary>
-/// <param name="Focus">Point that the camera looks at, relative to the chassis.</param>
+/// <param name="Focus">Point that the camera looks at, relative to <see cref="Vehicle.GetViewPose"/>.</param>
 /// <param name="Yaw">Direction of the camera relative to that of the vehicle.</param>
 /// <param name="ShowsMechanism">Whether the body is left out because it would hide what the view is about.</param>
 public readonly record struct VehicleView(string Name, Vector3 Focus, float Distance, float Yaw, float Pitch, bool ShowsMechanism = false);
@@ -35,6 +35,7 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     /// All bodies that belong to the vehicle, first the chassis, with their poses relative to each other when it stands.
     /// </summary>
     public abstract IReadOnlyList<(BodyHandle Body, RigidPose Pose)> Bodies { get; }
+    public virtual int WheelCount => 4;
     public abstract BodyHandle GetWheel(int index);
     protected abstract TireDescription GetTireDescription(int index);
     /// <summary>
@@ -85,6 +86,10 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     /// Pose at which the chassis is drawn.
     /// </summary>
     public abstract RigidPose DrawnPose { get; }
+    /// <summary>
+    /// Pose that a view and its labels are relative to. Usually that of the chassis.
+    /// </summary>
+    public virtual RigidPose GetViewPose(int view) => DrawnPose;
     public abstract void Draw(Renderer renderer, bool showBody);
 
     /// <summary>
@@ -96,7 +101,7 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     /// </summary>
     public abstract void GetStatus(List<string> lines);
     /// <summary>
-    /// Calls a function for every label of a view, with a point relative to the chassis.
+    /// Calls a function for every label of a view, with a point relative to <see cref="GetViewPose"/>.
     /// </summary>
     public virtual void GetLabels(int view, Action<Vector3, string> add) { }
 
@@ -109,7 +114,7 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
             return;
         Soft = value;
         simulation.Awakener.AwakenBody(Chassis);
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < WheelCount; ++i)
         {
             if (Soft)
                 tires.Add(GetWheel(i), GetTireDescription(i));
@@ -123,10 +128,11 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     /// </summary>
     protected static void Move(Simulation simulation, IReadOnlyList<(BodyHandle Body, RigidPose Pose)> bodies, in RigidPose pose)
     {
-        simulation.Awakener.AwakenBody(bodies[0].Body);
         RigidPose.Invert(bodies[0].Pose, out var inverseStart);
         foreach (var (handle, start) in bodies)
         {
+            //A crate that fell off sleeps on its own.
+            simulation.Awakener.AwakenBody(handle);
             RigidPose.MultiplyWithoutOverlap(start, inverseStart, out var local);
             var body = simulation.Bodies[handle];
             RigidPose.MultiplyWithoutOverlap(local, pose, out body.Pose);
