@@ -109,7 +109,10 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             manifold.Depth = a.Radius - distance;
             //In the event that the sphere's center point is touching the triangle, the normal is undefined. In that case, the 'correct' normal would be the triangle's normal.
             //However, given that this is a pretty rare degenerate case and that we already treat triangle backfaces as noncolliding, we'll treat zero distance as a backface non-collision.
-            Vector3Wide.Dot(localTriangleNormal, manifold.Normal, out var faceNormalDotLocalNormal);
+            //The contact normal is in world space, so use the offset that it was built from, which is still in the triangle's local space.
+            Vector3Wide.Add(localClosestOnTriangle, localOffsetB, out var localOffsetA);
+            Vector3Wide.Dot(localTriangleNormal, localOffsetA, out var faceNormalDotLocalOffset);
+            var faceNormalDotLocalNormal = faceNormalDotLocalOffset * normalScale;
             TriangleWide.ComputeNondegenerateTriangleMask(ab, ac, triangleNormalLength, out _, out var nondegenerateMask);
             manifold.ContactExists = Vector.BitwiseAnd(
                 Vector.BitwiseAnd(
