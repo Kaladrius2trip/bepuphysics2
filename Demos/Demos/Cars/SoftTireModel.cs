@@ -10,8 +10,9 @@ namespace Demos.Demos.Cars;
 /// <summary>
 /// Draws a tire with lugs that is pressed in wherever <see cref="Tires"/> measured pressure.
 /// </summary>
-/// <remarks>The shape comes from the same cells as the forces: the pressure of a cell is proportional to its compression.</remarks>
-public sealed class SoftTireModel
+/// <remarks>The shape comes from the same cells as the forces: the pressure of a cell is proportional to its compression.
+/// With OpenGL, shaders deform a detailed mesh. DirectX has no such shaders, so a coarse tire is built on the CPU there.</remarks>
+public sealed partial class SoftTireModel
 {
     /// <summary>
     /// Shape of the lugs.
@@ -33,6 +34,9 @@ public sealed class SoftTireModel
     public SoftTireModel(in TireDescription description, Tread tread)
     {
         this.tread = tread;
+#if OPENGL
+        mesh = CreateMesh(description, tread);
+#endif
         flat = new float[description.Sectors * (description.Lanes + 2 * description.Rings)];
     }
 
@@ -55,10 +59,48 @@ public sealed class SoftTireModel
     }
 
     /// <summary>
-    /// Draws the tire.
+    /// Whether to build the tires on the CPU even if there are shaders for them.
+    /// </summary>
+    public static bool UseCpu;
+
+    /// <summary>
+    /// Draws a soft tire between the last two timesteps.
+    /// </summary>
+    /// <param name="wheelPose">Interpolated pose of the wheel.</param>
+    /// <param name="weight">Weight of the interpolation: 0 for the state before the last timestep, 1 for the state after it.</param>
+    public void Draw(Renderer renderer, Shapes shapes, in RigidPose wheelPose, Tires tires, BodyHandle wheel, float weight)
+    {
+        var description = tires.GetDescription(wheel);
+#if OPENGL
+        if (!UseCpu)
+        {
+            DrawWithShaders(renderer, wheelPose, description, tires, wheel, weight);
+            return;
+        }
+#endif
+        DrawOnCpu(renderer, shapes, wheelPose, description, tires.GetCellPressures(wheel));
+    }
+
+    /// <summary>
+    /// Draws a tire that nothing touches.
+    /// </summary>
+    public void Draw(Renderer renderer, Shapes shapes, in RigidPose wheelPose, in TireDescription description)
+    {
+#if OPENGL
+        if (!UseCpu)
+        {
+            DrawWithShaders(renderer, wheelPose, description, null, default, 1);
+            return;
+        }
+#endif
+        DrawOnCpu(renderer, shapes, wheelPose, description, default);
+    }
+
+    /// <summary>
+    /// Builds the triangles of a tire on the CPU.
     /// </summary>
     /// <param name="pressures">Result of <see cref="Tires.GetCellPressures"/>, or an empty span for an undeformed tire.</param>
-    public void Draw(Renderer renderer, Shapes shapes, in RigidPose wheel, in TireDescription description, ReadOnlySpan<float> pressures)
+    void DrawOnCpu(Renderer renderer, Shapes shapes, in RigidPose wheel, in TireDescription description, ReadOnlySpan<float> pressures)
     {
         if (pressures.Length != flat.Length)
             pressures = flat;

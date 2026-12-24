@@ -1,0 +1,38 @@
+#version 450
+//Interpolates the motion of the tire surface to 360 x 49 points with a cubic that never overshoots, so that the edges of the contact are round instead of faceted.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const int Columns = 120, Rows = 17, Density = 3;
+layout(binding = 0) uniform sampler2DArray Coarse;
+layout(binding = 0, rgba32f) writeonly uniform image2DArray Field;
+
+vec4 GetSlope(vec4 x, vec4 y)
+{
+    //Harmonic mean. Extrema and flat parts get a slope of zero.
+    return (sign(x) + sign(y)) * abs(x) * abs(y) / max(abs(x) + abs(y), 1e-16);
+}
+
+vec4 Interpolate(vec4 a, vec4 b, vec4 c, vec4 d, float t)
+{
+    vec4 left = GetSlope(b - a, c - b), right = GetSlope(c - b, d - c);
+    return mix(b, c, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * left - t * right);
+}
+
+vec4 GetPoint(int column, int row, int wheel)
+{
+    return texelFetch(Coarse, ivec3((column + Columns) % Columns, clamp(row, 0, Rows - 1), wheel), 0);
+}
+
+void main()
+{
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= Columns * Density || id.y > (Rows - 1) * Density)
+        return;
+    //Columns are the middles of sectors at both densities, while the first and last rows lie on the beads.
+    float column = (id.x + 0.5) / Density - 0.5;
+    int x = int(floor(column)), y = id.y / Density;
+    vec4 rows[4];
+    for (int i = 0; i < 4; ++i)
+        rows[i] = Interpolate(GetPoint(x - 1, y + i - 1, id.z), GetPoint(x, y + i - 1, id.z), GetPoint(x + 1, y + i - 1, id.z), GetPoint(x + 2, y + i - 1, id.z), column - x);
+    imageStore(Field, id, Interpolate(rows[0], rows[1], rows[2], rows[3], float(id.y % Density) / Density));
+}

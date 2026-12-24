@@ -219,7 +219,7 @@ public sealed class MonsterTruckModel
         }
     }
 
-    public void Draw(Renderer renderer, Tires tires, bool soft, Func<BodyHandle, RigidPose> getPose)
+    public void Draw(Renderer renderer, Tires tires, bool soft, Func<BodyHandle, RigidPose> getPose, float stepWeight)
     {
         var shapes = simulation.Shapes;
         var chassis = getPose(truck.Chassis);
@@ -267,9 +267,9 @@ public sealed class MonsterTruckModel
             var wheel = getPose(handle);
             rim.Draw(renderer, shapes, wheel);
             if (soft)
-                tire.Draw(renderer, shapes, wheel, tires.GetDescription(handle), tires.GetCellPressures(handle));
+                tire.Draw(renderer, shapes, wheel, tires, handle, stepWeight);
             else
-                tire.Draw(renderer, shapes, wheel, MonsterTruck.CreateTireDescription(), default);
+                tire.Draw(renderer, shapes, wheel, MonsterTruck.CreateTireDescription());
             var axlePose = getPose(truck.GetAxle(i / 2));
             //Half shaft to the wheel, in the color that DifferentialGears gives to this side.
             links.DrawRod(renderer, shapes, ToWorld(axlePose, new Vector3((DifferentialGears.HalfShaftEnd * GearScale - 0.1f) * side.X, 0, 0)), wheel.Position, 0.3f, side.X * side.Z < 0 ? new Vector3(0.1f, 0.45f, 1) : new Vector3(0.95f), turns[i] * side.X);

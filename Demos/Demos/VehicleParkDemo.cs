@@ -307,6 +307,14 @@ public class VehicleParkDemo : Demo
             showBody = !showBody;
         if (input.WasPushed(Key.F))
             ActiveVehicle.SetSoft(!ActiveVehicle.Soft);
+#if OPENGL
+        if (input.WasPushed(Key.M))
+        {
+            tireLook = (tireLook + 1) % tireLooks.Length;
+            SoftTireModel.UseCpu = tireLook == 1;
+            SoftTireModel.ShowDeformation = tireLook == 2 ? 1 : 0;
+        }
+#endif
         if (input.WasPushed(Key.H))
             showLabels = !showLabels;
         if (input.WasPushed(Key.P))
@@ -412,6 +420,10 @@ public class VehicleParkDemo : Demo
     }
 
     readonly List<string> lines = new();
+#if OPENGL
+    static readonly string[] tireLooks = { "shaders", "built on the CPU", "colors of the compression" };
+    int tireLook;
+#endif
 
     public override void Render(Renderer renderer, Camera camera, Input input, TextBuilder text, Font font)
     {
@@ -420,6 +432,9 @@ public class VehicleParkDemo : Demo
         lines.Add($"{vehicle.Name}, {MathF.Abs(vehicle.Speed) * 0.36f:0} km/h{(Touring ? ", drives on its own" : "")}{(vehicle.Body.Awake ? "" : ", asleep")}. 1: RC car, 2: tractor, 3: monster truck, N: next.");
         lines.Add("Arrow keys: drive and steer, Space: brake, R: back onto the wheels, T: drive the course on its own, X: repair the cars and the wall.");
         lines.Add($"C: camera follows or flies freely, V: next view (now {(followVehicle ? vehicle.Views[view].Name : "free")}), B: body, F: tires (now {(vehicle.Soft ? "soft" : "rigid")}), H: labels, P: speed of time (now {(speedIndex == 0 ? "real" : $"{speeds[speedIndex]:0.##} of real")}).");
+#if OPENGL
+        lines.Add($"M: look of the tires (now {tireLooks[tireLook]}).");
+#endif
         vehicle.GetStatus(lines);
         lines.Add($"{displayedFrameRate:0} frames per second, {displayedTimeRatio:0.00} s simulated per real second, {displayedStepTime:0.00} ms per timestep, {Simulation.Bodies.ActiveSet.Count} bodies awake.");
         var y = renderer.Surface.Resolution.Y - 18f - 22 * lines.Count;
@@ -436,6 +451,10 @@ public class VehicleParkDemo : Demo
 
     protected override void OnDispose()
     {
+#if OPENGL
+        SoftTireModel.UseCpu = false;
+        SoftTireModel.ShowDeformation = 0;
+#endif
         tires.Dispose();
         base.OnDispose();
     }

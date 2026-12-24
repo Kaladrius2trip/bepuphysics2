@@ -99,21 +99,14 @@ public sealed class TractorVehicle : Vehicle
 
     Tractor tractor;
     readonly CollidableProperty<CarBodyProperties> properties;
-    readonly DifferentialGears gears;
     readonly TireDescription[] tireDescriptions = new TireDescription[4];
-    readonly SoftTireModel[] tireModels = new SoftTireModel[2];
-    readonly PaintedMesh[] rims = new PaintedMesh[2];
+    readonly TractorModel model;
     readonly List<(BodyHandle Body, RigidPose Pose)> bodies = new();
     Func<BodyHandle, RigidPose> getPose;
+    float stepWeight = 1;
     float steering;
     int lockMode;
     bool leftOnIce, rightOnIce;
-
-    static readonly Vector3 green = new(0.03f, 0.25f, 0.05f), dark = new(0.05f), yellow = new(0.85f, 0.6f, 0.02f), metal = new(0.35f, 0.36f, 0.38f);
-    //In the order of the boxes in Tractor.CreateFrame.
-    static readonly Vector3[] frameColors = { dark, dark, green, dark, dark, dark, dark, yellow, yellow, metal, dark };
-    //The rails, the front axle and the beam under the seat stay when the body is hidden.
-    static readonly bool[] isBody = { false, false, true, false, false, false, true, true, true, true, true };
 
     static readonly VehicleView[] views =
     {
@@ -127,7 +120,7 @@ public sealed class TractorVehicle : Vehicle
         this.properties = properties;
         tractor = Tractor.Create(simulation, pool, properties, Course.GetPose(0, RideHeight), Scale, MassScale);
         tractor.AddBearingFriction(simulation);
-        gears = new DifferentialGears(pool);
+        model = new TractorModel(tractor, pool);
         bodies.Add((tractor.Body, simulation.Bodies[tractor.Body].Pose));
         bodies.Add((tractor.Driveshaft, simulation.Bodies[tractor.Driveshaft].Pose));
         for (int i = 0; i < 4; ++i)
@@ -136,12 +129,6 @@ public sealed class TractorVehicle : Vehicle
             bodies.Add((wheel, simulation.Bodies[wheel].Pose));
             properties[wheel].Friction = GripFriction;
             tireDescriptions[i] = tractor.CreateTireDescription(i);
-        }
-        for (int i = 0; i < 2; ++i)
-        {
-            var description = tireDescriptions[i * 2];
-            tireModels[i] = new SoftTireModel(description, new SoftTireModel.Tread(i == 0 ? 20 : 24, description.Radius * 0.05f, 0.8f));
-            rims[i] = RcCarModel.BuildRim(description.RimRadius, description.Width * 0.5f, 8, yellow).Build(pool, 5);
         }
         SetSoft(true);
         getPose = handle => simulation.Bodies[handle].Pose;
@@ -182,6 +169,7 @@ public sealed class TractorVehicle : Vehicle
     public override void Interpolate(PoseHistory poses)
     {
         getPose = poses.Get;
+        stepWeight = poses.Weight;
         tractor.UpdateGears(getPose);
     }
 
@@ -189,24 +177,8 @@ public sealed class TractorVehicle : Vehicle
 
     public override void Draw(Renderer renderer, bool showBody)
     {
-        var shapes = simulation.Shapes;
-        var pose = DrawnPose;
-        ref var children = ref shapes.GetShape<Compound>(Body.Collidable.Shape.Index).Children;
-        for (int i = 0; i < children.Length; ++i)
-        {
-            if (isBody[i] && !showBody)
-                continue;
-            RigidPose.MultiplyWithoutOverlap(new RigidPose(children[i].LocalPosition, children[i].LocalOrientation), pose, out var childPose);
-            renderer.Shapes.AddShape(shapes, children[i].ShapeIndex, childPose, frameColors[i]);
-        }
-        for (int i = 0; i < 4; ++i)
-        {
-            var wheel = tractor.GetWheel(i);
-            var wheelPose = getPose(wheel);
-            rims[i / 2].Draw(renderer, shapes, wheelPose);
-            tireModels[i / 2].Draw(renderer, shapes, wheelPose, tireDescriptions[i], Soft ? tires.GetCellPressures(wheel) : default);
-        }
-        tractor.DrawGears(simulation, renderer, gears, getPose);
+        model.ShowBody = showBody;
+        model.Draw(simulation, renderer, tractor, tires, Soft, getPose, stepWeight);
     }
 
     public override void HandleInput(Input input)
@@ -252,6 +224,7 @@ public sealed class MonsterTruckVehicle : Vehicle
     readonly MonsterTruck truck;
     readonly MonsterTruckModel model;
     Func<BodyHandle, RigidPose> getPose;
+    float stepWeight = 1;
     static readonly VehicleView[] views =
     {
         new("behind", new(0, 2, 0), 85, -0.5f, 0.22f),
@@ -298,6 +271,7 @@ public sealed class MonsterTruckVehicle : Vehicle
     public override void Interpolate(PoseHistory poses)
     {
         getPose = poses.Get;
+        stepWeight = poses.Weight;
         model.Update(getPose);
     }
 
@@ -306,7 +280,7 @@ public sealed class MonsterTruckVehicle : Vehicle
     public override void Draw(Renderer renderer, bool showBody)
     {
         model.ShowBody = showBody;
-        model.Draw(renderer, tires, Soft, getPose);
+        model.Draw(renderer, tires, Soft, getPose, stepWeight);
     }
 
     public override void HandleInput(Input input)

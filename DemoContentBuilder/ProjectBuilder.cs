@@ -61,6 +61,7 @@ namespace DemoContentBuilder
                                         break;
                                     case ".glvs":
                                     case ".glfs":
+                                    case ".glcs":
                                         contentToBuild.Add(new ContentBuildInput { Path = path, Type = ContentType.GLSL });
                                         break;
                                 }
