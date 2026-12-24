@@ -16,6 +16,7 @@ namespace BepuPhysics.CollisionDetection.SweepTasks
             Vector3Wide.Length(closestA, out var contactDistanceFromSphereCenter);
             //Note negation; normal points from B to A by convention.
             Vector3Wide.Scale(closestA, new Vector<float>(-1) / contactDistanceFromSphereCenter, out normal);
+            Vector3Wide.Scale(normal, -a.Radius, out closestA);
             distance = contactDistanceFromSphereCenter - a.Radius;
             intersected = Vector.LessThan(distance, Vector<float>.Zero);
         }
