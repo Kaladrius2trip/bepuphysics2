@@ -13,16 +13,26 @@ namespace Demos.Demos.Cars;
 /// <remarks>The shape comes from the same cells as the forces: the pressure of a cell is proportional to its compression.</remarks>
 public sealed class SoftTireModel
 {
-    const int LugCount = 24, LanePoints = 3;
-    const float GrooveDepth = 0.055f;
+    /// <summary>
+    /// Shape of the lugs.
+    /// </summary>
+    /// <param name="LugCount">Number of lugs around each half of the tread.</param>
+    /// <param name="Slant">How far the ends of a lug lie behind its start in the middle of the tread, relative to the distance between lugs.</param>
+    public readonly record struct Tread(int LugCount, float GrooveDepth, float Slant = 0);
+
+    const int LanePoints = 3;
+    readonly Tread tread;
     //One lug and the groove behind it. Points at the same place form a wall.
     static readonly (float Phase, bool High)[] profile = { (0, false), (0, true), (0.3f, true), (0.6f, true), (0.6f, false), (0.8f, false) };
     static readonly Vector3 treadColor = new(0.022f), grooveColor = new(0.008f), sidewallColor = new(0.014f);
 
     readonly float[] flat;
 
-    public SoftTireModel(in TireDescription description)
+    public SoftTireModel(in TireDescription description) : this(description, new Tread(24, 0.055f)) { }
+
+    public SoftTireModel(in TireDescription description, Tread tread)
     {
+        this.tread = tread;
         flat = new float[description.Sectors * (description.Lanes + 2 * description.Rings)];
     }
 
@@ -76,7 +86,8 @@ public sealed class SoftTireModel
             return MathF.Min(maximumCompression, pressure * inverseStiffness);
         }
 
-        var pointCount = LugCount * profile.Length;
+        var (lugCount, grooveDepth, slant) = tread;
+        var pointCount = lugCount * profile.Length;
         Span<Vector3> previousTread = stackalloc Vector3[LanePoints], currentTread = stackalloc Vector3[LanePoints];
         Span<Vector3> previousWall = stackalloc Vector3[3], currentWall = stackalloc Vector3[3];
         for (int side = -1; side <= 1; side += 2)
@@ -85,18 +96,20 @@ public sealed class SoftTireModel
             {
                 var (phase, high) = profile[i % profile.Length];
                 //Lugs of both halves alternate.
-                var angle = (i / profile.Length + phase + (side > 0 ? 0.5f : 0)) * (MathF.Tau / LugCount);
-                var (sin, cos) = MathF.SinCos(angle);
-                var radial = x * cos + y * sin;
+                var startAngle = (i / profile.Length + phase + (side > 0 ? 0.5f : 0)) * (MathF.Tau / lugCount);
+                Vector3 radial = default;
                 float edgeRadius = 0, edgeCompression = 0;
                 for (int lane = 0; lane < LanePoints; ++lane)
                 {
                     var lateral = side * halfWidth * lane / (LanePoints - 1);
+                    var angle = startAngle - slant * lane / (LanePoints - 1) * (MathF.Tau / lugCount);
+                    var (sin, cos) = MathF.SinCos(angle);
+                    radial = x * cos + y * sin;
                     var compression = GetCompression(pressures, description, angle, lateral);
                     var relative = lateral / halfWidth;
                     var top = description.Radius - description.Crown * relative * relative;
                     //Pressed lugs sink into the tire. The groove only moves once the lug is flush with it.
-                    var bottom = MathF.Min(top - GrooveDepth, top - compression - 0.004f);
+                    var bottom = MathF.Min(top - grooveDepth, top - compression - grooveDepth * 0.07f);
                     var radius = high ? top - compression : bottom;
                     currentTread[lane] = radial * radius + axis * lateral;
                     edgeRadius = bottom;
@@ -104,7 +117,7 @@ public sealed class SoftTireModel
                 }
                 //The sidewall bulges where the tread above it is pressed in.
                 currentWall[0] = radial * edgeRadius + axis * (side * halfWidth);
-                currentWall[1] = radial * float.Lerp(description.RimRadius, edgeRadius, 0.55f) + axis * (side * (halfWidth + 0.025f + edgeCompression * 0.6f));
+                currentWall[1] = radial * float.Lerp(description.RimRadius, edgeRadius, 0.55f) + axis * (side * (halfWidth + grooveDepth * 0.45f + edgeCompression * 0.6f));
                 currentWall[2] = radial * description.RimRadius + axis * (side * (halfWidth - description.RimRecess * 0.5f));
                 if (i > 0)
                 {
@@ -121,7 +134,7 @@ public sealed class SoftTireModel
                         if (high && previousHigh)
                         {
                             //Ends of the lug: one in the middle of the tread, one above the sidewall.
-                            var depth = radial * -GrooveDepth;
+                            var depth = radial * -grooveDepth;
                             DrawQuad(renderer, shapes, wheelPosition, previousTread[0], currentTread[0], currentTread[0] + depth, previousTread[0] + depth, axis * -side, grooveColor);
                             DrawQuad(renderer, shapes, wheelPosition, previousTread[^1], currentTread[^1], currentWall[0], previousWall[0], axis * side, treadColor);
                         }

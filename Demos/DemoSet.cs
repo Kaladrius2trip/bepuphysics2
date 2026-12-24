@@ -79,6 +79,7 @@ public class DemoSet
         AddOption<SoftTireDemo>();
         AddOption<RcCarDemo>();
         AddOption<KinematicRcCarDemo>();
+        AddOption<VehicleParkDemo>();
     }
 
     public int Count { get { return options.Count; } }

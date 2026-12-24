@@ -32,8 +32,8 @@ public class RcCarDemo : Demo
     RcTrack track;
     Tires tires;
     RcCarModel model;
-    Vector3 cameraFocus, cameraVelocity;
-    float accumulator, standingTime, stuckTime, trackDistance, cameraHeading;
+    FollowCamera follow;
+    float accumulator, standingTime, stuckTime, trackDistance;
     bool soft, showBody = true, showLabels = true, followCar = true, automaticCamera = true;
     View view;
     //The mechanism is easier to see from nearby without the cage.
@@ -52,7 +52,7 @@ public class RcCarDemo : Demo
     /// <summary>
     /// Point that the camera looks at while it follows the car.
     /// </summary>
-    public Vector3 CameraFocus => cameraFocus;
+    public Vector3 CameraFocus => follow.Focus;
     public Tires Tires => tires;
     /// <summary>
     /// Real time in seconds that a frame may spend on timesteps before it leaves out the rest.
@@ -188,9 +188,9 @@ public class RcCarDemo : Demo
     void SetView(Camera camera, View newView)
     {
         view = newView;
-        cameraHeading = GetHeading(model.GetPose(RcCarPart.Chassis));
-        cameraFocus = GetCameraTarget();
-        cameraVelocity = car.Body.Velocity.Linear;
+        follow.Heading = GetHeading(model.GetPose(RcCarPart.Chassis));
+        follow.Focus = GetCameraTarget();
+        follow.Velocity = car.Body.Velocity.Linear;
         var (yaw, pitch) = view switch
         {
             View.Steering => (MathF.PI - 0.55f, 0.75f),
@@ -198,7 +198,7 @@ public class RcCarDemo : Demo
             View.Wheel => (MathF.PI * 0.5f + 0.45f, 0.08f),
             _ => (-0.5f, 0.3f)
         };
-        camera.Yaw = MathF.PI - cameraHeading + yaw;
+        camera.Yaw = MathF.PI - follow.Heading + yaw;
         camera.Pitch = pitch;
     }
 
@@ -214,40 +214,16 @@ public class RcCarDemo : Demo
             View.Wheel => new Vector3(1.5f, 0, 1.4f),
             _ => new Vector3(0, 0.5f, 0)
         };
-        return model.GetPose(RcCarPart.Chassis).Position + QuaternionEx.Transform(offset, QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, cameraHeading));
+        return model.GetPose(RcCarPart.Chassis).Position + QuaternionEx.Transform(offset, QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, follow.Heading));
     }
 
     void UpdateCamera(Camera camera, float dt)
     {
-        //The camera turns with the car. The mouse still turns it relative to that.
-        var turn = MathF.IEEERemainder(GetHeading(model.GetPose(RcCarPart.Chassis)) - cameraHeading, MathF.Tau) * (1 - MathF.Exp((view == View.Chase ? -2.5f : -6) * dt));
-        cameraHeading += turn;
-        camera.Yaw -= turn;
-
-        //The camera hangs on soft springs, so it leaves out what the wheels do to the body. Sideways, it follows the car's velocity and therefore doesn't fall behind.
-        //Upward, it follows the position only, which filters bumps much better.
-        const float sidewaysFrequency = 5, upwardFrequency = 7;
-        var target = GetCameraTarget();
-        var velocity = car.Body.Velocity.Linear;
-        velocity.Y = 0;
-        if (Vector3.DistanceSquared(target, cameraFocus) > 10 * 10)
-        {
-            cameraFocus = target;
-            cameraVelocity = velocity;
-        }
-        var stepCount = (int)MathF.Ceiling(dt * 240);
-        var step = dt / Math.Max(1, stepCount);
-        var frequency = new Vector3(sidewaysFrequency, upwardFrequency, sidewaysFrequency);
-        for (int i = 0; i < stepCount; ++i)
-        {
-            //The target moves on during the frame.
-            var currentTarget = target - velocity * (dt - (i + 1) * step);
-            cameraVelocity += (frequency * frequency * (currentTarget - cameraFocus) + 2 * frequency * (velocity - cameraVelocity)) * step;
-            cameraFocus += cameraVelocity * step;
-        }
+        follow.Turn(camera, GetHeading(model.GetPose(RcCarPart.Chassis)), view == View.Chase ? 2.5f : 6, dt);
+        follow.Follow(GetCameraTarget(), car.Body.Velocity.Linear, 5, 7, 10, dt);
 
         var distance = view switch { View.Steering => 3.1f, View.Rear => 3.4f, View.Wheel => 2.8f, _ => 8f };
-        var position = cameraFocus + camera.Backward * distance;
+        var position = follow.Focus + camera.Backward * distance;
         position.Y = MathF.Max(position.Y, RcTrack.GetHeight(position.X, position.Z) + 0.3f);
         camera.Position = position;
     }
@@ -402,18 +378,7 @@ public class RcCarDemo : Demo
 
     public override void AddShapes(Renderer renderer)
     {
-        var shapes = Simulation.Shapes;
-        void DrawStatic(StaticHandle handle, Vector3 color)
-        {
-            var reference = Simulation.Statics[handle];
-            renderer.Shapes.AddShape(shapes, reference.Shape, reference.Pose, color);
-        }
-        var sand = new Vector3(0.6f, 0.44f, 0.27f);
-        DrawStatic(track.Sand, sand);
-        DrawStatic(track.Plain, sand);
-        DrawStatic(track.Ramp, new Vector3(0.32f, 0.08f, 0.05f));
-        foreach (var slab in track.Slabs)
-            DrawStatic(slab.Handle, slab.Color);
+        track.Draw(renderer, Simulation);
         model.ShowBody = showBody && !ViewHidesBody;
         model.Draw(renderer, tires, soft);
     }

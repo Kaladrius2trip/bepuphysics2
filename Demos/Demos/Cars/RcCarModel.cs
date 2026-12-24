@@ -29,7 +29,7 @@ public sealed class RcCarModel
     readonly Simulation simulation;
     readonly PaintedMesh chassis, cage, rim, servoArm, inputCrank, outputCrank, idlerCrank, steeringLink, spur, pinion;
     readonly PaintedMesh[] lowerArms = new PaintedMesh[4], upperArms = new PaintedMesh[4], knuckles = new PaintedMesh[4];
-    readonly Mesh rod, spring;
+    readonly LinkModel links;
     readonly DifferentialGears gears;
     readonly SoftTireModel tire;
 
@@ -84,7 +84,7 @@ public sealed class RcCarModel
 
         chassis = BuildChassis().Build(pool);
         cage = BuildCage().Build(pool);
-        rim = BuildRim().Build(pool);
+        rim = BuildRim(RcCar.WheelRadius * 0.65f, RcCar.WheelWidth * 0.5f, 10, steel).Build(pool);
 
         for (int i = 0; i < 4; ++i)
         {
@@ -161,35 +161,7 @@ public sealed class RcCarModel
         spur = new PaintedMesh.Builder().Add(green, new RigidPose(default, alongZ), list => PartMeshes.AddGear(list, -0.13f, -0.07f, SpurRadius, SpurTeeth)).Build(pool);
         pinion = new PaintedMesh.Builder().Add(yellow, new RigidPose(default, alongZ), list => PartMeshes.AddGear(list, -0.04f, 0.04f, PinionRadius, PinionTeeth)).Build(pool);
 
-        var triangles = new List<Triangle>();
-        PartMeshes.AddRing(triangles, -0.49f, 0.49f, 0, 8, (0, 0.45f));
-        rod = PartMeshes.CreateMesh(triangles, pool);
-        triangles.Clear();
-        AddCoil(triangles);
-        spring = PartMeshes.CreateMesh(triangles, pool);
-    }
-
-    static void AddCoil(List<Triangle> triangles)
-    {
-        const int turns = 7, stepsPerTurn = 14, sides = 5;
-        const float wire = 0.055f, radius = 0.4f, halfLength = 0.42f;
-        Vector3 Point(int step, int side, out Vector3 center)
-        {
-            var (sin, cos) = MathF.SinCos(step * MathF.Tau / stepsPerTurn);
-            var (sinSide, cosSide) = MathF.SinCos(side * MathF.Tau / sides);
-            var direction = new Vector3(cos, 0, sin);
-            center = direction * radius + new Vector3(0, halfLength * (2f * step / (turns * stepsPerTurn) - 1), 0);
-            //A real wire is round. It is squeezed along the axis here because springs are longer than wide.
-            return center + direction * (wire * cosSide) + new Vector3(0, wire * 0.45f * sinSide, 0);
-        }
-        for (int i = 0; i < turns * stepsPerTurn; ++i)
-        {
-            for (int j = 0; j < sides; ++j)
-            {
-                Vector3 a = Point(i, j, out var center), b = Point(i + 1, j, out _), c = Point(i + 1, j + 1, out _), d = Point(i, j + 1, out _);
-                PartMeshes.AddQuad(triangles, a, b, c, d, (a + d) * 0.5f - center);
-            }
-        }
+        links = new LinkModel(pool);
     }
 
     static PaintedMesh.Builder BuildChassis()
@@ -257,46 +229,27 @@ public sealed class RcCarModel
         return builder;
     }
 
-    static PaintedMesh.Builder BuildRim()
+    /// <summary>
+    /// Builds the rim of a wheel in the space of the wheel, whose axle is the Y axis.
+    /// </summary>
+    public static PaintedMesh.Builder BuildRim(float radius, float halfWidth, int spokes, Vector3 color)
     {
-        //In the space of the wheel, whose axle is the Y axis.
-        const float radius = RcCar.WheelRadius * 0.65f, halfWidth = RcCar.WheelWidth * 0.5f;
         var builder = new PaintedMesh.Builder();
-        builder.Add(steel, RigidPose.Identity, list =>
+        builder.Add(color, RigidPose.Identity, list =>
         {
             PartMeshes.AddRing(list, -halfWidth * 0.95f, halfWidth * 0.95f, radius * 0.88f, 40, (0, radius * 0.99f));
-            PartMeshes.AddRing(list, -halfWidth * 0.75f, halfWidth * 0.75f, 0, 6, (0, 0.1f));
-            const int spokes = 10;
+            PartMeshes.AddRing(list, -halfWidth * 0.75f, halfWidth * 0.75f, 0, 6, (0, radius * 0.2f));
             for (int side = -1; side <= 1; side += 2)
             {
                 for (int i = 0; i < spokes; ++i)
                 {
                     var (sin, cos) = MathF.SinCos(i * MathF.Tau / spokes);
                     Vector3 direction = new(cos, 0, sin), tangent = new(-sin, 0, cos);
-                    PartMeshes.AddBox(list, direction * (radius * 0.52f) + new Vector3(0, side * halfWidth * 0.66f, 0), direction * (radius * 0.4f), new Vector3(0, 0.02f, 0), tangent * 0.022f);
+                    PartMeshes.AddBox(list, direction * (radius * 0.52f) + new Vector3(0, side * halfWidth * 0.66f, 0), direction * (radius * 0.4f), new Vector3(0, radius * 0.041f, 0), tangent * (radius * 0.045f));
                 }
             }
         });
         return builder;
-    }
-
-    static Quaternion GetOrientation(Vector3 axis, float turn = 0)
-    {
-        QuaternionEx.GetQuaternionBetweenNormalizedVectors(Vector3.UnitY, axis, out var orientation);
-        return QuaternionEx.Concatenate(QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, turn), orientation);
-    }
-
-    /// <summary>
-    /// Draws a unit mesh stretched between two points.
-    /// </summary>
-    void DrawBetween(Renderer renderer, Mesh mesh, Vector3 start, Vector3 end, float radius, Vector3 color, float turn = 0)
-    {
-        var length = Vector3.Distance(start, end);
-        if (length < 1e-4f)
-            return;
-        var orientation = GetOrientation((end - start) / length, turn);
-        mesh.Scale = new Vector3(radius / 0.45f, length / 0.98f, radius / 0.45f);
-        renderer.Shapes.AddShape(mesh, simulation.Shapes, new RigidPose((start + end) * 0.5f - QuaternionEx.Transform(PartMeshes.MeshOffset * mesh.Scale, orientation), orientation), color);
     }
 
     float GetTurn(int reference, int part, Vector3 direction, Vector3 referenceX, Vector3 referenceY)
@@ -333,24 +286,24 @@ public sealed class RcCarModel
 
             Vector3 top = ToWorld(RcCarPart.Chassis, RcCar.ShockTop * side), bottom = ToWorld(RcCarPart.LowerArm(i), ToLocal(RcCarPart.LowerArm(i), RcCar.ShockBottom * side));
             var direction = Vector3.Normalize(bottom - top);
-            DrawBetween(renderer, rod, top, top + direction * 0.46f, 0.055f, aluminium);
-            DrawBetween(renderer, rod, top + direction * 0.4f, bottom, 0.022f, steel);
-            DrawBetween(renderer, rod, bottom - direction * 0.09f, bottom - direction * 0.06f, 0.1f, black);
-            DrawBetween(renderer, rod, top + direction * 0.05f, top + direction * 0.08f, 0.1f, black);
-            DrawBetween(renderer, spring, top + direction * 0.08f, bottom - direction * 0.09f, 0.1f, yellow);
+            links.DrawRod(renderer, shapes, top, top + direction * 0.46f, 0.055f, aluminium);
+            links.DrawRod(renderer, shapes, top + direction * 0.4f, bottom, 0.022f, steel);
+            links.DrawRod(renderer, shapes, bottom - direction * 0.09f, bottom - direction * 0.06f, 0.1f, black);
+            links.DrawRod(renderer, shapes, top + direction * 0.05f, top + direction * 0.08f, 0.1f, black);
+            links.DrawSpring(renderer, shapes, top + direction * 0.08f, bottom - direction * 0.09f, 0.1f, yellow);
 
             //Tie rods. The rear ones hang on the chassis and only keep the wheels straight.
             var tieInner = ToWorld(RcCarPart.Chassis, RcCar.TieInner * side);
             if (side.Z > 0)
                 tieInner = ToWorld(RcCarPart.SteeringLink, new Vector3(RcCar.TieInner.X * side.X, 0, 0));
-            DrawBetween(renderer, rod, tieInner, ToWorld(RcCarPart.Knuckle(i), ToLocal(RcCarPart.Knuckle(i), RcCar.TieOuter * side)), 0.026f, steel);
+            links.DrawRod(renderer, shapes, tieInner, ToWorld(RcCarPart.Knuckle(i), ToLocal(RcCarPart.Knuckle(i), RcCar.TieOuter * side)), 0.026f, steel);
 
             //Half shaft from the differential to the wheel, in the color that DifferentialGears gives to this side.
             var differential = side.Z > 0 ? RcCar.FrontDifferential : RcCar.RearDifferential;
             var output = ToWorld(RcCarPart.Chassis, differential + new Vector3((DifferentialGears.HalfShaftEnd * GearScale - 0.02f) * side.X, 0, 0));
             var hub = ToWorld(RcCarPart.Knuckle(i), new Vector3(0, 0.02f, 0));
             var color = side.X * side.Z > 0 ? new Vector3(0.95f) : new Vector3(0.1f, 0.45f, 1);
-            DrawBetween(renderer, rod, output, hub, 0.028f, color, turns[i] * side.X);
+            links.DrawRod(renderer, shapes, output, hub, 0.028f, color, turns[i] * side.X);
         }
 
         servoArm.Draw(renderer, shapes, GetPose(RcCarPart.ServoArm));
@@ -358,9 +311,9 @@ public sealed class RcCarModel
         outputCrank.Draw(renderer, shapes, GetPose(RcCarPart.OutputCrank));
         idlerCrank.Draw(renderer, shapes, GetPose(RcCarPart.IdlerCrank));
         steeringLink.Draw(renderer, shapes, GetPose(RcCarPart.SteeringLink));
-        DrawBetween(renderer, rod, ToWorld(RcCarPart.ServoArm, new Vector3(0, 0.15f, 0)), ToWorld(RcCarPart.InputCrank, (RcCar.CrankInput - RcCar.CrankAxle) * 0.5f), 0.026f, steel);
+        links.DrawRod(renderer, shapes, ToWorld(RcCarPart.ServoArm, new Vector3(0, 0.15f, 0)), ToWorld(RcCarPart.InputCrank, (RcCar.CrankInput - RcCar.CrankAxle) * 0.5f), 0.026f, steel);
         //Spring of the servo saver.
-        DrawBetween(renderer, spring, ToWorld(RcCarPart.Chassis, RcCar.CrankAxle + new Vector3(0, 0.03f, 0)), ToWorld(RcCarPart.Chassis, RcCar.CrankAxle + new Vector3(0, 0.22f, 0)), 0.07f, steel,
+        links.DrawSpring(renderer, shapes, ToWorld(RcCarPart.Chassis, RcCar.CrankAxle + new Vector3(0, 0.03f, 0)), ToWorld(RcCarPart.Chassis, RcCar.CrankAxle + new Vector3(0, 0.22f, 0)), 0.07f, steel,
             -GetTurn(RcCarPart.Chassis, RcCarPart.InputCrank, Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitX));
 
         float GetShaftTurn(int shaft) => GetTurn(RcCarPart.Chassis, shaft, Vector3.UnitX, Vector3.UnitX, Vector3.UnitY);
@@ -377,7 +330,7 @@ public sealed class RcCarModel
         void DrawShaft(float start, float end, float turn, Vector3 color)
         {
             var y = RcCar.CenterDifferential.Y;
-            DrawBetween(renderer, rod, ToWorld(RcCarPart.Chassis, new Vector3(0, y, start)), ToWorld(RcCarPart.Chassis, new Vector3(0, y, end)), 0.032f, color, turn);
+            links.DrawRod(renderer, shapes, ToWorld(RcCarPart.Chassis, new Vector3(0, y, start)), ToWorld(RcCarPart.Chassis, new Vector3(0, y, end)), 0.032f, color, turn);
         }
         const float gearsEnd = DifferentialGears.HalfShaftEnd * GearScale;
         DrawShaft(RcCar.CenterDifferential.Z + gearsEnd, RcCar.HalfBase - 0.42f, front, new Vector3(0.1f, 0.45f, 1));
