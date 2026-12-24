@@ -168,7 +168,7 @@ public class DifferentialSandboxDemo : Demo
     /// <summary>
     /// Writes centered lines above a point of the scene. The text shrinks with distance like the objects around it.
     /// </summary>
-    static void DrawLabel(Renderer renderer, Camera camera, TextBuilder text, Font font, Vector3 position, float lineHeight, Vector3 color, params ReadOnlySpan<string> lines)
+    internal static void DrawLabel(Renderer renderer, Camera camera, TextBuilder text, Font font, Vector3 position, float lineHeight, Vector3 color, params ReadOnlySpan<string> lines)
     {
         Vector2 resolution = renderer.Surface.Resolution;
         var offset = position - camera.Position;

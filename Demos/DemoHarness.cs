@@ -19,6 +19,8 @@ public class DemoHarness : IDisposable
 
     bool showControls;
     bool showConstraints = true;
+    //What the user chose for the demos that show constraints by default. The others always start without them and don't change this.
+    bool showConstraintsByChoice = true;
     bool showContacts;
     bool showBoundingBoxes;
     int frameCount;
@@ -42,6 +44,7 @@ public class DemoHarness : IDisposable
         {
             demo.Dispose();
             demo = demoSet.Build(demoIndex, content, loop.Camera, loop.Surface);
+            showConstraints = demo.ShowConstraintsByDefault && showConstraintsByChoice;
             //Forcing a full blocking collection makes it a little easier to distinguish some memory issues.
             GC.Collect(int.MaxValue, GCCollectionMode.Forced, true, true);
         }
@@ -280,6 +283,8 @@ public class DemoHarness : IDisposable
             if (controls.ShowConstraints.WasTriggered(input))
             {
                 showConstraints = !showConstraints;
+                if (demo.ShowConstraintsByDefault)
+                    showConstraintsByChoice = showConstraints;
             }
             if (controls.ShowContacts.WasTriggered(input))
             {
@@ -405,7 +410,7 @@ public class DemoHarness : IDisposable
                 new Vector2(loop.Window.Resolution.X - inset - GlyphBatch.MeasureLength(uiText, font, timingTextSize), inset), timingTextSize, timingGraph.Description.TextColor, font);
         }
         grabber.Draw(renderer.Lines, loop.Camera, loop.Input.MouseLocked, controls.Grab.IsDown(loop.Input), loop.Window.GetNormalizedMousePosition(loop.Input.MousePosition));
-        renderer.Shapes.AddInstances(demo.Simulation, demo.ThreadDispatcher);
+        demo.AddShapes(renderer);
         renderer.Lines.ShowConstraints = showConstraints;
         renderer.Lines.ShowContacts = showContacts;
         renderer.Lines.ShowBoundingBoxes = showBoundingBoxes;

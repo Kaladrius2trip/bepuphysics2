@@ -92,6 +92,16 @@ public abstract class Demo : IDisposable
     {
     }
 
+    /// <summary>
+    /// Gets whether lines for the constraints are shown when the demo starts. They can be toggled at any time.
+    /// </summary>
+    public virtual bool ShowConstraintsByDefault => true;
+
+    /// <summary>
+    /// Adds the shapes of the simulation to the renderer. Override this to draw them in another way.
+    /// </summary>
+    public virtual void AddShapes(Renderer renderer) => renderer.Shapes.AddInstances(Simulation, ThreadDispatcher);
+
     protected virtual void OnDispose()
     {
 
