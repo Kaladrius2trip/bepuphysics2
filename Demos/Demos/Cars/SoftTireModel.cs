@@ -1,0 +1,137 @@
+using System;
+using System.Numerics;
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuUtilities;
+using DemoRenderer;
+
+namespace Demos.Demos.Cars;
+
+/// <summary>
+/// Draws a tire with lugs that is pressed in wherever <see cref="Tires"/> measured pressure.
+/// </summary>
+/// <remarks>The shape comes from the same cells as the forces: the pressure of a cell is proportional to its compression.</remarks>
+public sealed class SoftTireModel
+{
+    const int LugCount = 24, LanePoints = 3;
+    const float GrooveDepth = 0.055f;
+    //One lug and the groove behind it. Points at the same place form a wall.
+    static readonly (float Phase, bool High)[] profile = { (0, false), (0, true), (0.3f, true), (0.6f, true), (0.6f, false), (0.8f, false) };
+    static readonly Vector3 treadColor = new(0.022f), grooveColor = new(0.008f), sidewallColor = new(0.014f);
+
+    readonly float[] flat;
+
+    public SoftTireModel(in TireDescription description)
+    {
+        flat = new float[description.Sectors * (description.Lanes + 2 * description.Rings)];
+    }
+
+    static void DrawTriangle(Renderer renderer, Shapes shapes, Vector3 center, Vector3 a, Vector3 b, Vector3 c, Vector3 outward, Vector3 color)
+    {
+        //See PartMeshes about the offset.
+        var offset = PartMeshes.MeshOffset - a;
+        b += offset;
+        c += offset;
+        a = PartMeshes.MeshOffset;
+        if (Vector3.Dot(Vector3.Cross(b - a, c - a), outward) > 0)
+            (b, c) = (c, b);
+        renderer.Shapes.AddShape(new Triangle(a, b, c), shapes, center - offset, color);
+    }
+
+    static void DrawQuad(Renderer renderer, Shapes shapes, Vector3 center, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 outward, Vector3 color)
+    {
+        DrawTriangle(renderer, shapes, center, a, b, c, outward, color);
+        DrawTriangle(renderer, shapes, center, a, c, d, outward, color);
+    }
+
+    /// <summary>
+    /// Draws the tire.
+    /// </summary>
+    /// <param name="pressures">Result of <see cref="Tires.GetCellPressures"/>, or an empty span for an undeformed tire.</param>
+    public void Draw(Renderer renderer, Shapes shapes, in RigidPose wheel, in TireDescription description, ReadOnlySpan<float> pressures)
+    {
+        if (pressures.Length != flat.Length)
+            pressures = flat;
+        QuaternionEx.TransformUnitX(wheel.Orientation, out var x);
+        QuaternionEx.TransformUnitY(wheel.Orientation, out var axis);
+        var y = Vector3.Cross(axis, x);
+        //The cells don't spin with the wheel, but the lugs do.
+        var firstSector = Tires.GetSectorDirection(description, axis, 0);
+        var spin = MathF.Atan2(Vector3.Dot(x, Vector3.Cross(axis, firstSector)), Vector3.Dot(x, firstSector));
+        var stride = description.Lanes + 2 * description.Rings;
+        var sectors = description.Sectors;
+        var inverseStiffness = 1 / description.TreadStiffness;
+        var maximumCompression = (description.Radius - description.RimRadius) * 0.9f;
+        var halfWidth = description.Width * 0.5f;
+        var wheelPosition = wheel.Position;
+
+        float GetCompression(ReadOnlySpan<float> pressures, in TireDescription description, float angle, float lateral)
+        {
+            var sector = (angle + spin) / MathF.Tau;
+            sector = (sector - MathF.Floor(sector)) * sectors;
+            var previous = (int)sector % sectors;
+            var weight = sector - MathF.Floor(sector);
+            var lane = Math.Clamp((int)((lateral / description.Width + 0.5f) * description.Lanes), 0, description.Lanes - 1);
+            var pressure = pressures[previous * stride + lane] * (1 - weight) + pressures[(previous + 1) % sectors * stride + lane] * weight;
+            return MathF.Min(maximumCompression, pressure * inverseStiffness);
+        }
+
+        var pointCount = LugCount * profile.Length;
+        Span<Vector3> previousTread = stackalloc Vector3[LanePoints], currentTread = stackalloc Vector3[LanePoints];
+        Span<Vector3> previousWall = stackalloc Vector3[3], currentWall = stackalloc Vector3[3];
+        for (int side = -1; side <= 1; side += 2)
+        {
+            for (int i = 0; i <= pointCount; ++i)
+            {
+                var (phase, high) = profile[i % profile.Length];
+                //Lugs of both halves alternate.
+                var angle = (i / profile.Length + phase + (side > 0 ? 0.5f : 0)) * (MathF.Tau / LugCount);
+                var (sin, cos) = MathF.SinCos(angle);
+                var radial = x * cos + y * sin;
+                float edgeRadius = 0, edgeCompression = 0;
+                for (int lane = 0; lane < LanePoints; ++lane)
+                {
+                    var lateral = side * halfWidth * lane / (LanePoints - 1);
+                    var compression = GetCompression(pressures, description, angle, lateral);
+                    var relative = lateral / halfWidth;
+                    var top = description.Radius - description.Crown * relative * relative;
+                    //Pressed lugs sink into the tire. The groove only moves once the lug is flush with it.
+                    var bottom = MathF.Min(top - GrooveDepth, top - compression - 0.004f);
+                    var radius = high ? top - compression : bottom;
+                    currentTread[lane] = radial * radius + axis * lateral;
+                    edgeRadius = bottom;
+                    edgeCompression = compression;
+                }
+                //The sidewall bulges where the tread above it is pressed in.
+                currentWall[0] = radial * edgeRadius + axis * (side * halfWidth);
+                currentWall[1] = radial * float.Lerp(description.RimRadius, edgeRadius, 0.55f) + axis * (side * (halfWidth + 0.025f + edgeCompression * 0.6f));
+                currentWall[2] = radial * description.RimRadius + axis * (side * (halfWidth - description.RimRecess * 0.5f));
+                if (i > 0)
+                {
+                    var previousHigh = profile[(i - 1) % profile.Length].High;
+                    var step = i % profile.Length == 0 ? 1 - profile[^1].Phase : phase - profile[i % profile.Length - 1].Phase;
+                    var tangent = Vector3.Cross(axis, radial);
+                    //Walls face away from the lug.
+                    var outward = step == 0 ? (high ? -tangent : tangent) : radial;
+                    var color = high && previousHigh ? treadColor : grooveColor;
+                    for (int lane = 1; lane < LanePoints; ++lane)
+                        DrawQuad(renderer, shapes, wheelPosition, previousTread[lane - 1], currentTread[lane - 1], currentTread[lane], previousTread[lane], outward, color);
+                    if (step > 0)
+                    {
+                        if (high && previousHigh)
+                        {
+                            //Ends of the lug: one in the middle of the tread, one above the sidewall.
+                            var depth = radial * -GrooveDepth;
+                            DrawQuad(renderer, shapes, wheelPosition, previousTread[0], currentTread[0], currentTread[0] + depth, previousTread[0] + depth, axis * -side, grooveColor);
+                            DrawQuad(renderer, shapes, wheelPosition, previousTread[^1], currentTread[^1], currentWall[0], previousWall[0], axis * side, treadColor);
+                        }
+                        DrawQuad(renderer, shapes, wheelPosition, previousWall[0], currentWall[0], currentWall[1], previousWall[1], axis * side + radial * 0.3f, sidewallColor);
+                        DrawQuad(renderer, shapes, wheelPosition, previousWall[1], currentWall[1], currentWall[2], previousWall[2], axis * side - radial * 0.3f, sidewallColor);
+                    }
+                }
+                currentTread.CopyTo(previousTread);
+                currentWall.CopyTo(previousWall);
+            }
+        }
+    }
+}

@@ -7,8 +7,28 @@ namespace Demos;
 
 class Program
 {
+#if OPENGL
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "setenv")]
+    static extern int SetNativeVariable(string name, string value, int overwrite);
+
+    /// <summary>
+    /// Asks for the NVIDIA GPU on Linux computers that also have an integrated one, which would be used by default. Variables that are already set win.
+    /// </summary>
+    /// <remarks>OpenGL reads the environment of the process, which .NET's own function for setting variables doesn't change.</remarks>
+    static void PreferNvidiaGpu()
+    {
+        if (!System.OperatingSystem.IsLinux() || !System.IO.File.Exists("/proc/driver/nvidia/version"))
+            return;
+        SetNativeVariable("__NV_PRIME_RENDER_OFFLOAD", "1", 0);
+        SetNativeVariable("__GLX_VENDOR_LIBRARY_NAME", "nvidia", 0);
+    }
+#endif
+
     static void Main(string[] args)
     {
+#if OPENGL
+        PreferNvidiaGpu();
+#endif
         var window = new Window("pretty cool multicolored window",
             new Int2((int)(DisplayDevice.Default.Width * 0.75f), (int)(DisplayDevice.Default.Height * 0.75f)), WindowMode.Windowed);
         var loop = new GameLoop(window);

@@ -1,0 +1,35 @@
+using System;
+
+namespace Demos;
+
+/// <summary>
+/// Turns the measured durations of frames into durations that are good for moving things on the screen.
+/// </summary>
+/// <remarks>
+/// The display shows frames at even intervals, but the program doesn't start them at even intervals. Moving by the measured duration would make things advance too far in one frame and too little in the next.
+/// Over time, the sum of the results still matches the real time.
+/// </remarks>
+public struct FramePacer
+{
+    float average, debt;
+
+    /// <summary>
+    /// Duration of real time that was skipped because of frames that took far too long.
+    /// </summary>
+    public float SkippedTime { get; private set; }
+
+    public float Update(float dt)
+    {
+        if (average == 0)
+            average = dt;
+        //Catching up after a hitch would look like a burst of speed, so that time is dropped. If the frames stay slow, the average follows within a few frames.
+        var counted = dt > 0.02f && dt > 2.5f * average ? average : dt;
+        SkippedTime += dt - counted;
+        average += (dt - average) * 0.05f;
+        debt += counted;
+        //Pay back what is missing over several frames.
+        var result = Math.Clamp(average + (debt - average) * 0.1f, 0, 2 * average);
+        debt -= result;
+        return result;
+    }
+}
