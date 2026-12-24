@@ -110,11 +110,14 @@ public sealed class RcCar : RcCarBase
 
     static Vector3 Mirror(Vector3 position, Vector3 side) => position * side;
 
+    //The solver never lets the light parts rest completely. Whether the car stands still is up to the chassis, so the other parts may tremble when it falls asleep.
+    const float ChassisSleepThreshold = 0.02f, PartSleepThreshold = 0.3f;
+
     BodyHandle AddPart(in BodyInertia inertia, Vector3 position, TypedIndex shape = default, Quaternion? orientation = null)
     {
         RigidPose.MultiplyWithoutOverlap(new RigidPose(position, orientation ?? Quaternion.Identity), startPose, out var pose);
         var collidable = shape.Exists ? new CollidableDescription(shape, 0.3f) : default;
-        var handle = simulation.Bodies.Add(BodyDescription.CreateDynamic(pose, inertia, collidable, new BodyActivityDescription(0.02f)));
+        var handle = simulation.Bodies.Add(BodyDescription.CreateDynamic(pose, inertia, collidable, new BodyActivityDescription(bodies.Count == 0 ? ChassisSleepThreshold : PartSleepThreshold)));
         bodies.Add((handle, pose));
         TotalMass += 1 / inertia.InverseMass;
         return handle;

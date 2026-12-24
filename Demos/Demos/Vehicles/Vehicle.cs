@@ -105,7 +105,8 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     /// <summary>
     /// Lines of text about the vehicle and its keys.
     /// </summary>
-    public abstract void GetStatus(List<string> lines);
+    /// <param name="stepDuration">Duration of the scene's current timesteps, which can change while the vehicle sleeps.</param>
+    public abstract void GetStatus(List<string> lines, float stepDuration);
     /// <summary>
     /// Calls a function for every label of a view, with a point relative to <see cref="GetViewPose"/>.
     /// </summary>

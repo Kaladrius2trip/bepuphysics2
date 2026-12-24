@@ -190,6 +190,7 @@ public class VehicleParkTests(ITestOutputHelper output)
     [InlineData(1, 8)]
     [InlineData(2, 11)]
     [InlineData(3, 17)]
+    [InlineData(4, 9)]
     public void VehiclesCanBePutBackAnywhereOnTheirCourse(int index, float step)
     {
         using var demo = Create(out var camera);
@@ -230,6 +231,8 @@ public class VehicleParkTests(ITestOutputHelper output)
     [InlineData(1, 0, 500)]
     [InlineData(2, 1, 850)]
     [InlineData(2, 0, 850)]
+    [InlineData(0, 4, 120)]
+    [InlineData(4, 0, 120)]
     public void VehiclesArePutBackClearOfOthers(int index, int otherIndex, float distance)
     {
         using var demo = Create(out var camera);
@@ -411,6 +414,125 @@ public class VehicleParkTests(ITestOutputHelper output)
         Run(8);
         Assert.False(constrained.Body.Awake);
         Check(KinematicRcCar.SolveDescription, 1 / 144f);
+    }
+
+    /// <summary>
+    /// Both remote controlled cars use the same course. The player leaves one of them in the middle of its tour, and the other one must be able to drive there.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 4)]
+    [InlineData(4, 0)]
+    public void OneRcCarDoesNotBlockTheTourOfTheOther(int first, int second)
+    {
+        foreach (var distance in new[] { 5, 45, 195, 345 })
+        {
+            using var demo = Create(out var camera);
+            demo.SwitchTo(first, camera);
+            demo.StartTour();
+            for (int i = 0; i < 60 * 60 && demo.TourDistance < distance; ++i)
+                demo.Update(null, camera, null, Dt);
+            Assert.True(demo.TourDistance >= distance);
+            demo.SwitchTo(second, camera);
+            demo.StartTour();
+            float time = 0, smallestUp = 1;
+            var vehicle = demo.ActiveVehicle;
+            for (; time < 60 && demo.TourDistance < vehicle.Course.Length; time += Dt)
+            {
+                demo.Update(null, camera, null, Dt);
+                smallestUp = MathF.Min(smallestUp, GetUp(vehicle));
+            }
+            var left = demo.Vehicles[first].Body.Pose.Position;
+            output.WriteLine($"{demo.Vehicles[first].Name} left after {distance}, now at {left}: {vehicle.Name} drove {demo.TourDistance:0} in {time:0.0} s, recoveries {demo.RecoveryCount}, smallest up {smallestUp:0.00}");
+            Assert.True(demo.TourDistance >= vehicle.Course.Length);
+            Assert.Equal(0, demo.RecoveryCount);
+            Assert.InRange(smallestUp, 0.5f, 1);
+            Assert.InRange(MathF.Abs(left.X), 3.5f, 4.5f);
+            Assert.InRange(GetUp(demo.Vehicles[first]), 0.9f, 1);
+        }
+    }
+
+    /// <summary>
+    /// While the car that consists only of constraints is awake, the whole park is simulated with its expensive settings.
+    /// </summary>
+    [Fact]
+    public void ConstrainedRcCarFallsAsleepWithRigidTires()
+    {
+        foreach (var distance in new[] { 0, 50, 120, 150, 300 })
+        {
+            using var demo = Create(out var camera);
+            demo.SwitchTo(4, camera);
+            var car = demo.ActiveVehicle;
+            car.SetSoft(false);
+            if (distance > 0)
+                demo.StartTour();
+            for (int i = 0; i < 60 * 60 && demo.TourDistance < distance; ++i)
+                demo.Update(null, camera, null, Dt);
+            demo.SwitchTo(2, camera);
+            var time = 0f;
+            for (; time < 10 && car.Body.Awake; time += Dt)
+                demo.Update(null, camera, null, Dt);
+            output.WriteLine($"left after {distance}: asleep after {time:0.0} s");
+            Assert.False(car.Body.Awake, $"The car is still awake after it was left at {distance}.");
+            demo.Update(null, camera, null, Dt);
+            Assert.Equal(1 / 144f, demo.StepDuration);
+            Assert.Equal(KinematicRcCar.SolveDescription.SubstepCount, demo.Simulation.Solver.SubstepCount);
+            Assert.Equal(KinematicRcCar.SolveDescription.VelocityIterationCount, demo.Simulation.Solver.VelocityIterationCount);
+        }
+    }
+
+    /// <summary>
+    /// Vehicles sleep on the impulses of their last substep. When the duration of the substeps changes, those have to stand for the same forces as before.
+    /// </summary>
+    [Fact]
+    public void SleepingVehiclesKeepTheirForcesWhenTheSettingsChange()
+    {
+        using var demo = Create(out var camera);
+        //On its ramp, the brakes hold the tractor through the differential.
+        demo.SwitchTo(1, camera);
+        var tractor = demo.ActiveVehicle;
+        tractor.Place(tractor.Course.GetPose(240, tractor.RideHeight));
+        demo.PutBack();
+        demo.SwitchTo(2, camera);
+        for (int i = 0; i < 10 / Dt; ++i)
+            demo.Update(null, camera, null, Dt);
+        List<(string Vehicle, float Force)> GetForces()
+        {
+            var forces = new List<(string, float)>();
+            foreach (var vehicle in demo.Vehicles)
+            {
+                Assert.False(vehicle.Body.Awake, $"{vehicle.Name} is awake.");
+                foreach (var (handle, _) in vehicle.Bodies)
+                {
+                    ref var constraints = ref demo.Simulation.Bodies[handle].Constraints;
+                    for (int i = 0; i < constraints.Count; ++i)
+                        forces.Add((vehicle.Name, demo.Simulation.Solver.GetAccumulatedImpulseMagnitude(constraints[i].ConnectingConstraintHandle) * demo.Simulation.Solver.SubstepCount / demo.StepDuration));
+                }
+            }
+            return forces;
+        }
+        string GetStatus()
+        {
+            var lines = new List<string>();
+            tractor.GetStatus(lines, demo.StepDuration);
+            return string.Join("\n", lines);
+        }
+        var forces = GetForces();
+        var status = GetStatus();
+        output.WriteLine(status);
+        Assert.DoesNotContain("with 0.0 torque", status);
+        foreach (var index in new[] { 4, 2 })
+        {
+            var previousSubstep = demo.StepDuration / demo.Simulation.Solver.SubstepCount;
+            demo.SwitchTo(index, camera);
+            var substep = demo.StepDuration / demo.Simulation.Solver.SubstepCount;
+            output.WriteLine($"substeps of {previousSubstep * 1000} ms changed to {substep * 1000} ms");
+            Assert.NotEqual(previousSubstep, substep);
+            var newForces = GetForces();
+            Assert.Equal(forces.Count, newForces.Count);
+            for (int i = 0; i < forces.Count; ++i)
+                Assert.True(MathF.Abs(newForces[i].Force - forces[i].Force) <= 1e-3f * forces[i].Force, $"{forces[i].Vehicle}: a force of {forces[i].Force} changed to {newForces[i].Force}.");
+            Assert.Equal(status, GetStatus());
+        }
     }
 
     /// <summary>

@@ -19,6 +19,8 @@ public abstract class RcCarVehicle : Vehicle
 {
     readonly RcCarBase car;
     readonly RcCarModel model;
+    //Both cars share this object, which shows the scene that they can be in each other's way.
+    static readonly RcCourse course = new();
     static readonly VehicleView[] views =
     {
         new("behind", new(0, 0.5f, 0), 8, -0.5f, 0.3f),
@@ -27,7 +29,7 @@ public abstract class RcCarVehicle : Vehicle
         new("wheel", new(1.5f, 0, 1.4f), 2.8f, MathF.PI * 0.5f + 0.45f, 0.08f, true),
     };
 
-    protected RcCarVehicle(RcCarBase car, Vector3 paint, Simulation simulation, BufferPool pool, Tires tires) : base(simulation, tires, new RcCourse())
+    protected RcCarVehicle(RcCarBase car, Vector3 paint, Simulation simulation, BufferPool pool, Tires tires) : base(simulation, tires, course)
     {
         this.car = car;
         model = new RcCarModel(car, simulation, pool, paint);
@@ -78,7 +80,7 @@ public abstract class RcCarVehicle : Vehicle
 
     public override void HandleInput(Input input) { }
 
-    public override void GetStatus(List<string> lines) =>
+    public override void GetStatus(List<string> lines, float stepDuration) =>
         lines.Add($"{car.Parts.Count} bodies, {car.JointCount} joints, {simulation.Solver.SubstepCount} substeps with {simulation.Solver.VelocityIterationCount} iterations.");
 
     public override void GetLabels(int view, Action<Vector3, string> add)
@@ -121,9 +123,9 @@ public sealed class KinematicRcCarVehicle : RcCarVehicle
             car.SetSuspension(StepValue(stiffnesses, car.SuspensionStiffness, stiffness), StepValue(dampings, car.SuspensionDamping, damping));
     }
 
-    public override void GetStatus(List<string> lines)
+    public override void GetStatus(List<string> lines, float stepDuration)
     {
-        base.GetStatus(lines);
+        base.GetStatus(lines, stepDuration);
         lines.Add($"6/7: springs softer/stiffer (now {car.SuspensionStiffness:0.##}), 8/9: less/more damping (now {car.SuspensionDamping:0.##}).");
     }
 }
@@ -154,8 +156,6 @@ public sealed class TractorVehicle : Vehicle
     Func<BodyHandle, RigidPose> getPose;
     float stepWeight = 1;
     float steering;
-    //The first status can be shown before the first timestep.
-    float stepDuration = 1 / 144f;
     int lockMode;
     bool leftOnIce, rightOnIce;
 
@@ -203,7 +203,6 @@ public sealed class TractorVehicle : Vehicle
         if (throttle > 0 && QuaternionEx.Transform(Vector3.UnitZ, Body.Pose.Orientation).Y > 0.45f)
             throttle = 0;
         tractor.SetEngine(simulation, brake ? 0 : MathF.Sign(throttle) * 60, brake ? 30 : throttle == 0 ? 0.5f : 10 * MathF.Abs(throttle));
-        stepDuration = dt;
         var next = steering + Math.Clamp(steeringAngle - steering, -2 * dt, 2 * dt);
         if (next == steering)
             return;
@@ -250,7 +249,7 @@ public sealed class TractorVehicle : Vehicle
         properties[tractor.BackRightWheel.Wheel].Friction = rightOnIce ? IceFriction : GripFriction;
     }
 
-    public override void GetStatus(List<string> lines)
+    public override void GetStatus(List<string> lines, float stepDuration)
     {
         var torques = DifferentialTorques.Read(simulation, tractor.Differential, stepDuration / simulation.Solver.SubstepCount);
         lines.Add($"G: differential (now {DifferentialStands.LockNames[lockMode]}), 6/7: ice under the left/right rear wheel (now {(leftOnIce ? "ice" : "grip")}/{(rightOnIce ? "ice" : "grip")}).");
@@ -349,7 +348,7 @@ public class MonsterTruckVehicle : Vehicle
             truck.SetSuspension(StepValue(frequencies, truck.SuspensionFrequency, frequency), StepValue(dampings, truck.SuspensionDamping, damping));
     }
 
-    public override void GetStatus(List<string> lines)
+    public override void GetStatus(List<string> lines, float stepDuration)
     {
         lines.Add($"6/7: springs softer/stiffer (now {truck.SuspensionFrequency:0.##} Hz), 8/9: less/more damping (now {truck.SuspensionDamping:0.##}), G: differentials (now {(truck.Locked ? "locked" : "limited slip")}).");
         string GetTravel(int corner)
@@ -438,9 +437,9 @@ public sealed class TruckWithTrailerVehicle : MonsterTruckVehicle
         trailerModel.Draw(renderer, tires, Soft, getPose, stepWeight);
     }
 
-    public override void GetStatus(List<string> lines)
+    public override void GetStatus(List<string> lines, float stepDuration)
     {
-        base.GetStatus(lines);
+        base.GetStatus(lines, stepDuration);
         lines.Add($"Trailer: {trailer.CountLoadedCrates()} of {Trailer.CrateCount} crates (R loads them again), {trailer.GetHitchAngle(Chassis) * 180 / MathF.PI:0} degrees at the hitch, travel of the leaf springs {trailer.GetTravel(0) * 10:0}, {trailer.GetTravel(1) * 10:0} cm.");
     }
 

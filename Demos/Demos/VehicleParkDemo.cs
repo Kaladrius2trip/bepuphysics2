@@ -202,10 +202,15 @@ public class VehicleParkDemo : Demo
     }
 
     /// <summary>
-    /// Lets the active vehicle drive on its own, from where it is.
+    /// Lets the active vehicle drive on its own, from where it is. Another vehicle that was left on the same course is parked beside it first.
     /// </summary>
     public void StartTour()
     {
+        foreach (var vehicle in vehicles)
+        {
+            if (vehicle != ActiveVehicle && vehicle.Course == ActiveVehicle.Course)
+                Park(vehicle);
+        }
         Touring = true;
         TourDistance = stuckTime = 0;
         courseDistance = ActiveVehicle.Course.FindDistance(ActiveVehicle.Body.Pose.Position, 0, ActiveVehicle.Course.Length, 1);
@@ -225,10 +230,36 @@ public class VehicleParkDemo : Demo
 
     void PlaceOnCourse(Vehicle vehicle)
     {
-        vehicle.Place(placeFinder.Find(vehicle, vehicles, ref courseDistance));
+        Place(vehicle, placeFinder.Find(vehicle, vehicles, ref courseDistance));
+    }
+
+    void Place(Vehicle vehicle, in RigidPose pose)
+    {
+        vehicle.Place(pose);
         poses.Clear();
         vehicle.RecordPoses();
         Interpolate(1);
+    }
+
+    /// <summary>
+    /// Brings a vehicle back to where it stood at the start, or to the place of the active one if that is taken. Otherwise, the active vehicle would run into it.
+    /// </summary>
+    void Park(Vehicle vehicle)
+    {
+        bool IsNear(Vehicle other, Vector3 position, float distance) => Vector3.DistanceSquared(other.Body.Pose.Position with { Y = position.Y }, position) < distance * distance;
+        RigidPose own = vehicle.Bodies[0].Pose, active = ActiveVehicle.Bodies[0].Pose;
+        if (IsNear(vehicle, own.Position, 1) || IsNear(vehicle, active.Position, 1))
+            return;
+        foreach (var pose in new[] { own, active })
+        {
+            var isFree = true;
+            foreach (var other in vehicles)
+                isFree &= other == vehicle || !IsNear(other, pose.Position, other.WheelBase + 0.2f * vehicle.WheelBase);
+            if (!isFree)
+                continue;
+            Place(vehicle, pose);
+            return;
+        }
     }
 
     //Pure pursuit: steer along the circle through a point ahead on the line.
@@ -466,7 +497,7 @@ public class VehicleParkDemo : Demo
 #if OPENGL
         lines.Add($"M: look of the tires (now {tireLooks[tireLook]}).");
 #endif
-        vehicle.GetStatus(lines);
+        vehicle.GetStatus(lines, StepDuration);
         lines.Add($"{displayedFrameRate:0} frames per second, {displayedTimeRatio:0.00} s simulated per real second, {displayedStepTime:0.00} ms per timestep, {Simulation.Bodies.ActiveSet.Count} bodies awake.");
         var y = renderer.Surface.Resolution.Y - 18f - 22 * lines.Count;
         foreach (var line in lines)
