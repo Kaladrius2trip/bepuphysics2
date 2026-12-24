@@ -55,4 +55,57 @@ public class GearMeshTests
         Close(-10, rig.Spin(b, X), 0.005f, "driven gear");
         Close(5, rig.Spin(a, X), 0.005f, "driving gear");
     }
+
+    /// <summary>
+    /// Reading a description, changing it and applying it must not lose the motion that has not been measured yet.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void StayMeshedWhenTheDescriptionIsUpdatedEveryFrame(int substeps)
+    {
+        using var rig = new ShaftRig(substeps);
+        var solver = rig.Simulation.Solver;
+        BodyHandle a = rig.Shaft(1), b = rig.Shaft(1);
+        rig.Torque(a, X, 10);
+        rig.Drag(b, 1, 5);
+        var gear = solver.Add(a, b, new GearConstraint { LocalAxisA = X, LocalAxisB = X, Ratio = 1, SpringSettings = new SpringSettings(10, 1) });
+        int frame = 0;
+        var slip = 0f;
+        rig.Run(10, () =>
+        {
+            solver.GetDescription(gear, out GearConstraint description);
+            description.SpringSettings = new SpringSettings(10 + frame++ % 2 * 0.1f, 1);
+            solver.ApplyDescription(gear, description);
+            slip += (rig.Spin(a, X) - rig.Spin(b, X)) * Dt;
+        });
+        output.WriteLine($"slip {slip}");
+        Assert.True(MathF.Abs(slip) < 0.05f, $"The gears slipped by {slip} rad.");
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(20, 40)]
+    public void PlanetaryGearsDoNotSlipUnderSustainedTorque(float teethA, float teethB)
+    {
+        //A soft coupling shows best whether the torque makes it slip.
+        using var rig = new ShaftRig(4);
+        BodyHandle a = rig.Shaft(1), b = rig.Shaft(1), carrier = rig.Shaft(1);
+        rig.Torque(carrier, X, 10);
+        rig.Drag(a, 1, 3);
+        rig.Drag(b, 1, 5);
+        var gears = rig.Simulation.Solver.Add(a, b, carrier, new PlanetaryGearConstraint
+        {
+            LocalAxisA = X, LocalAxisB = X, LocalAxisC = X, TeethA = teethA, TeethB = teethB, SpringSettings = new SpringSettings(10, 1)
+        });
+        float GetSlip() => (teethA * rig.Spin(a, X) + teethB * rig.Spin(b, X)) / (teethA + teethB) - rig.Spin(carrier, X);
+        rig.Run(5);
+        var slip = 0f;
+        rig.Run(10, () => slip += GetSlip() * Dt);
+        rig.Simulation.Solver.GetDescription(gears, out PlanetaryGearConstraint description);
+        output.WriteLine($"slip {slip}, phase error {description.PhaseError}, carrier speed {rig.Spin(carrier, X)}");
+        Assert.True(rig.Spin(carrier, X) > 0.5f, "The carrier should turn.");
+        Assert.True(MathF.Abs(slip) < 0.01f, $"The gears slipped by {slip} rad.");
+        Assert.True(MathF.Abs(description.PhaseError) < 0.1f, $"The gears are {description.PhaseError} rad out of phase.");
+    }
 }

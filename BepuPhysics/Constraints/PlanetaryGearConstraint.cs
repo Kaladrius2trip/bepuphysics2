@@ -40,6 +40,16 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public float TeethB;
         /// <summary>
+        /// Current angular error of the gears in radians: the weighted error of the shafts divided by the sum of the tooth counts. 0 for a new constraint.
+        /// To change other properties without disturbing the gears, get the current description, modify it and apply it.
+        /// </summary>
+        public float PhaseError;
+        /// <summary>
+        /// Where the shafts were when their motion was last measured. The default value for a new constraint.
+        /// Like <see cref="PhaseError"/>, it has to be kept when an existing constraint is changed.
+        /// </summary>
+        public PlanetaryGearShaftHistory ShaftHistory;
+        /// <summary>
         /// Spring frequency and damping. Use a high frequency (e.g. 60+) for a stiff coupling.
         /// </summary>
         public SpringSettings SpringSettings;
@@ -69,6 +79,11 @@ namespace BepuPhysics.Constraints
             Vector3Wide.WriteFirst(LocalAxisC, ref target.LocalAxisC);
             GetFirst(ref target.TeethA) = TeethA;
             GetFirst(ref target.TeethB) = TeethB;
+            GetFirst(ref target.PhaseError) = PhaseError;
+            GetFirst(ref target.PreviousDt) = ShaftHistory.SubstepDuration;
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationA, ref target.PreviousA);
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationB, ref target.PreviousB);
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationC, ref target.PreviousC);
             SpringSettingsWide.WriteFirst(SpringSettings, ref target.SpringSettings);
         }
 
@@ -81,8 +96,24 @@ namespace BepuPhysics.Constraints
             Vector3Wide.ReadFirst(source.LocalAxisC, out description.LocalAxisC);
             description.TeethA = GetFirst(ref source.TeethA);
             description.TeethB = GetFirst(ref source.TeethB);
+            description.PhaseError = GetFirst(ref source.PhaseError);
+            description.ShaftHistory.SubstepDuration = GetFirst(ref source.PreviousDt);
+            QuaternionWide.ReadFirst(source.PreviousA, out description.ShaftHistory.OrientationA);
+            QuaternionWide.ReadFirst(source.PreviousB, out description.ShaftHistory.OrientationB);
+            QuaternionWide.ReadFirst(source.PreviousC, out description.ShaftHistory.OrientationC);
             SpringSettingsWide.ReadFirst(source.SpringSettings, out description.SpringSettings);
         }
+    }
+
+    /// <summary>
+    /// Last measured state of the three shafts of a <see cref="PlanetaryGearConstraint"/>. All zeroes if nothing has been measured yet.
+    /// </summary>
+    public struct PlanetaryGearShaftHistory
+    {
+        public Quaternion OrientationA;
+        public Quaternion OrientationB;
+        public Quaternion OrientationC;
+        public float SubstepDuration;
     }
 
     public struct PlanetaryGearConstraintPrestepData
@@ -93,6 +124,12 @@ namespace BepuPhysics.Constraints
         public Vector<float> TeethA;
         public Vector<float> TeethB;
         public SpringSettingsWide SpringSettings;
+        //State carried between substeps.
+        public Vector<float> PhaseError;
+        public Vector<float> PreviousDt;
+        public QuaternionWide PreviousA;
+        public QuaternionWide PreviousB;
+        public QuaternionWide PreviousC;
     }
 
     public struct PlanetaryGearConstraintFunctions : IThreeBodyConstraintFunctions<PlanetaryGearConstraintPrestepData, Vector<float>>
@@ -101,7 +138,7 @@ namespace BepuPhysics.Constraints
         //Angular jacobian rows: jA = TeethA * axisA, jB = TeethB * axisB, jC = -(TeethA + TeethB) * axisC.
         //A single scalar impulse therefore distributes torque between the three shafts in proportion to the tooth counts,
         //which is exactly the kinematic torque split of a planetary set / open differential.
-        //ponytail: velocity-level, same rationale as GearConstraint.
+        //The phase error is measured from the bodies' orientations, like in GearConstraint. Without it, any sustained torque would make the gears slip.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void ComputeJacobians(
             in QuaternionWide orientationA, in QuaternionWide orientationB, in QuaternionWide orientationC,
@@ -114,6 +151,21 @@ namespace BepuPhysics.Constraints
             Vector3Wide.Scale(worldAxisA, prestep.TeethA, out jA);
             Vector3Wide.Scale(worldAxisB, prestep.TeethB, out jB);
             Vector3Wide.Scale(worldAxisC, -(prestep.TeethA + prestep.TeethB), out jC);
+        }
+
+        /// <summary>
+        /// Converts the error of the constraint into radians, so that the limit of the phase error does not depend on the number of teeth.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<float> GetPhaseScale(in PlanetaryGearConstraintPrestepData prestep) =>
+            Vector.Max(new Vector<float>(1e-14f), Vector.Abs(prestep.TeethA) + Vector.Abs(prestep.TeethB));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<float> MeasureTurn(in QuaternionWide orientation, in Vector3Wide localAxis, in BodyVelocityWide wsv, in Vector<float> previousDt, ref QuaternionWide previousOrientation)
+        {
+            QuaternionWide.TransformWithoutOverlap(localAxis, orientation, out var axis);
+            Vector3Wide.Dot(wsv.Angular, axis, out var spin);
+            return ShaftRotation.MeasureTurn(orientation, axis, spin * previousDt, ref previousOrientation);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -140,6 +192,12 @@ namespace BepuPhysics.Constraints
             ref PlanetaryGearConstraintPrestepData prestep, ref Vector<float> accumulatedImpulses, ref BodyVelocityWide wsvA, ref BodyVelocityWide wsvB, ref BodyVelocityWide wsvC)
         {
             ComputeJacobians(orientationA, orientationB, orientationC, prestep, out var jA, out var jB, out var jC);
+            //The warm start runs exactly once per substep with up to date poses, so this is where the shafts' actual motion is measured.
+            var turnA = MeasureTurn(orientationA, prestep.LocalAxisA, wsvA, prestep.PreviousDt, ref prestep.PreviousA);
+            var turnB = MeasureTurn(orientationB, prestep.LocalAxisB, wsvB, prestep.PreviousDt, ref prestep.PreviousB);
+            var turnC = MeasureTurn(orientationC, prestep.LocalAxisC, wsvC, prestep.PreviousDt, ref prestep.PreviousC);
+            var change = prestep.TeethA * turnA + prestep.TeethB * turnB - (prestep.TeethA + prestep.TeethB) * turnC;
+            prestep.PhaseError = ShaftRotation.ClampPhase(prestep.PhaseError + change / GetPhaseScale(prestep));
             ApplyImpulse(inertiaA.InverseInertiaTensor, inertiaB.InverseInertiaTensor, inertiaC.InverseInertiaTensor, jA, jB, jC, accumulatedImpulses, ref wsvA, ref wsvB, ref wsvC);
         }
 
@@ -150,6 +208,7 @@ namespace BepuPhysics.Constraints
             float dt, float inverseDt, ref PlanetaryGearConstraintPrestepData prestep, ref Vector<float> accumulatedImpulses, ref BodyVelocityWide wsvA, ref BodyVelocityWide wsvB, ref BodyVelocityWide wsvC)
         {
             ComputeJacobians(orientationA, orientationB, orientationC, prestep, out var jA, out var jB, out var jC);
+            prestep.PreviousDt = new Vector<float>(dt);
             //Effective mass: 1 / (jA * Ia^-1 * jA + jB * Ib^-1 * jB + jC * Ic^-1 * jC).
             Symmetric3x3Wide.TransformWithoutOverlap(jA, inertiaA.InverseInertiaTensor, out var ivA);
             Symmetric3x3Wide.TransformWithoutOverlap(jB, inertiaB.InverseInertiaTensor, out var ivB);
@@ -158,7 +217,7 @@ namespace BepuPhysics.Constraints
             Vector3Wide.Dot(jB, ivB, out var contributionB);
             Vector3Wide.Dot(jC, ivC, out var contributionC);
             var inverseEffectiveMass = Vector.Max(new Vector<float>(1e-14f), contributionA + contributionB + contributionC);
-            SpringSettingsWide.ComputeSpringiness(prestep.SpringSettings, dt, out _, out var effectiveMassCFMScale, out var softnessImpulseScale);
+            SpringSettingsWide.ComputeSpringiness(prestep.SpringSettings, dt, out var positionErrorToVelocity, out var effectiveMassCFMScale, out var softnessImpulseScale);
             var effectiveMass = effectiveMassCFMScale / inverseEffectiveMass;
 
             //Velocity error csv = dot(wA, jA) + dot(wB, jB) + dot(wC, jC).
@@ -166,7 +225,7 @@ namespace BepuPhysics.Constraints
             Vector3Wide.Dot(wsvB.Angular, jB, out var csvB);
             Vector3Wide.Dot(wsvC.Angular, jC, out var csvC);
             var csv = csvA + csvB + csvC;
-            var csi = csv * -effectiveMass - accumulatedImpulses * softnessImpulseScale;
+            var csi = (csv + prestep.PhaseError * GetPhaseScale(prestep) * positionErrorToVelocity) * -effectiveMass - accumulatedImpulses * softnessImpulseScale;
             accumulatedImpulses += csi;
             ApplyImpulse(inertiaA.InverseInertiaTensor, inertiaB.InverseInertiaTensor, inertiaC.InverseInertiaTensor, jA, jB, jC, csi, ref wsvA, ref wsvB, ref wsvC);
         }

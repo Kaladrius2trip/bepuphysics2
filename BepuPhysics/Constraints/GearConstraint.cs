@@ -36,6 +36,11 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public float PhaseError;
         /// <summary>
+        /// Where the shafts were when their motion was last measured. The default value for a new constraint.
+        /// Like <see cref="PhaseError"/>, it has to be kept when an existing constraint is changed.
+        /// </summary>
+        public GearShaftHistory ShaftHistory;
+        /// <summary>
         /// Spring frequency and damping. Use a high frequency (e.g. 60+) for a stiff, low-slip gear.
         /// </summary>
         public SpringSettings SpringSettings;
@@ -64,10 +69,9 @@ namespace BepuPhysics.Constraints
             GetFirst(ref target.Ratio) = Ratio;
             GetFirst(ref target.PhaseError) = PhaseError;
             SpringSettingsWide.WriteFirst(SpringSettings, ref target.SpringSettings);
-            //The remaining values are not part of the description. Zeroes mark them as not yet measured.
-            GetFirst(ref target.PreviousDt) = 0;
-            QuaternionWide.WriteFirst(default, ref target.PreviousA);
-            QuaternionWide.WriteFirst(default, ref target.PreviousB);
+            GetFirst(ref target.PreviousDt) = ShaftHistory.SubstepDuration;
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationA, ref target.PreviousA);
+            QuaternionWide.WriteFirst(ShaftHistory.OrientationB, ref target.PreviousB);
         }
 
         public static void BuildDescription(ref TypeBatch batch, int bundleIndex, int innerIndex, out GearConstraint description)
@@ -78,8 +82,21 @@ namespace BepuPhysics.Constraints
             Vector3Wide.ReadFirst(source.LocalAxisB, out description.LocalAxisB);
             description.Ratio = GetFirst(ref source.Ratio);
             description.PhaseError = GetFirst(ref source.PhaseError);
+            description.ShaftHistory.SubstepDuration = GetFirst(ref source.PreviousDt);
+            QuaternionWide.ReadFirst(source.PreviousA, out description.ShaftHistory.OrientationA);
+            QuaternionWide.ReadFirst(source.PreviousB, out description.ShaftHistory.OrientationB);
             SpringSettingsWide.ReadFirst(source.SpringSettings, out description.SpringSettings);
         }
+    }
+
+    /// <summary>
+    /// Last measured state of the two shafts of a <see cref="GearConstraint"/>. All zeroes if nothing has been measured yet.
+    /// </summary>
+    public struct GearShaftHistory
+    {
+        public Quaternion OrientationA;
+        public Quaternion OrientationB;
+        public float SubstepDuration;
     }
 
     public struct GearConstraintPrestepData
