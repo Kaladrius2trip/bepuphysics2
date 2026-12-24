@@ -466,6 +466,7 @@ namespace BepuPhysics
             AwakenBodiesInExistingBounds(collidable.BroadPhaseIndex, ref filter);
             //Note: the min and max here are in absolute coordinates, which means this is a spot that has to be updated in the event that positions use a higher precision representation.
             ComputeNewBoundsAndAwaken(collidable.Pose, newShape, ref filter, out var bounds);
+            collidable.Shape = newShape;
             broadPhase.UpdateStaticBounds(collidable.BroadPhaseIndex, bounds.Min, bounds.Max);
         }
 
