@@ -47,6 +47,8 @@ namespace BepuPhysics
             solver.Register<BallSocketServo>();
             solver.Register<AngularAxisGearMotor>();
             solver.Register<CenterDistanceLimit>();
+            solver.Register<GearConstraint>();
+            solver.Register<PlanetaryGearConstraint>();
 
             solver.Register<Contact1OneBody>();
             solver.Register<Contact2OneBody>();
