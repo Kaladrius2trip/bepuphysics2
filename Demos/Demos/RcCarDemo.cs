@@ -36,6 +36,8 @@ public class RcCarDemo : Demo
     float accumulator, standingTime, stuckTime, trackDistance, cameraHeading;
     bool soft, showBody = true, showLabels = true, followCar = true, automaticCamera = true;
     View view;
+    //The mechanism is easier to see from nearby without the cage.
+    bool ViewHidesBody => view is not View.Chase;
     /// <summary>
     /// Duration that passes in the simulation per real second.
     /// </summary>
@@ -150,9 +152,21 @@ public class RcCarDemo : Demo
         if (!Touring)
             return;
         Touring = false;
-        if (automaticCamera)
+        if (automaticCamera && followCar)
             SetView(camera, View.Chase);
+        else if (automaticCamera)
+            view = View.Chase; //For when the camera returns to the car.
         automaticCamera = false;
+    }
+
+    /// <summary>
+    /// Changes between a camera that follows the car and one that flies freely.
+    /// </summary>
+    public void SetFollowCar(Camera camera, bool value)
+    {
+        followCar = value;
+        if (followCar)
+            SetView(camera, view);
     }
 
     void Place(in RigidPose pose)
@@ -309,11 +323,7 @@ public class RcCarDemo : Demo
             if (input.WasPushed(Key.R))
                 PutBack();
             if (input.WasPushed(Key.C))
-            {
-                followCar = !followCar;
-                if (followCar)
-                    SetView(camera, view);
-            }
+                SetFollowCar(camera, !followCar);
             if (input.WasPushed(Key.V))
             {
                 automaticCamera = false;
@@ -368,7 +378,8 @@ public class RcCarDemo : Demo
             stepTime = 0;
         }
 
-        if (Touring && automaticCamera)
+        //While the camera flies freely, it belongs to the user.
+        if (Touring && automaticCamera && followCar)
         {
             var wanted = standingTime < 6.5f && TourDistance == 0 ? View.Steering : trackDistance is > 32 and < 76 ? View.Wheel : View.Chase;
             if (wanted != view)
@@ -401,8 +412,7 @@ public class RcCarDemo : Demo
         DrawStatic(track.Ramp, new Vector3(0.32f, 0.08f, 0.05f));
         foreach (var slab in track.Slabs)
             DrawStatic(slab.Handle, slab.Color);
-        //The mechanism is easier to see from nearby without the cage.
-        model.ShowBody = showBody && view is View.Chase;
+        model.ShowBody = showBody && !ViewHidesBody;
         model.Draw(renderer, tires, soft);
     }
 
@@ -450,7 +460,7 @@ public class RcCarDemo : Demo
             state = "Tour: " + (TourDistance == 0 && standingTime < 7 ? "The servo moves the wheels through its arm, a rod, cranks and tie rods" : RcTrack.Sections[RcTrack.GetSection(trackDistance)].Name);
         Line(state + ".");
         Line("Arrow keys: drive and steer, Space: brake, R: back onto the wheels, T: tour, C: camera follows the car or flies freely, V: next view.");
-        Line($"1: body (now {(showBody ? "on" : "off")}), 2: tires (now {(soft ? "soft" : "rigid")}), 3: labels, 4: speed of time (now {(speedIndex == 0 ? "real" : $"{speeds[speedIndex]:0.##} of real")}), J: joints.");
+        Line($"1: body (now {(!showBody ? "off" : ViewHidesBody ? "on, but hidden in this view" : "on")}), 2: tires (now {(soft ? "soft" : "rigid")}), 3: labels, 4: speed of time (now {(speedIndex == 0 ? "real" : $"{speeds[speedIndex]:0.##} of real")}), J: joints.");
         var solver = Simulation.Solver;
         Line($"{car.Parts.Count} bodies, {car.JointCount} joints, {solver.SubstepCount} substeps with {solver.VelocityIterationCount} iterations, {1 / StepDuration:0} timesteps per second, {displayedStepTime:0.00} ms each. " +
             (MechanismIsAnimated ? "Blue labels: animated, yellow labels: simulated. " : "Mass of the servo arm to that of a wheel is 1:760. ") + (car.Body.Awake ? "" : "Asleep."));

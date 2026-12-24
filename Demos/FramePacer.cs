@@ -11,6 +11,11 @@ namespace Demos;
 /// </remarks>
 public struct FramePacer
 {
+    /// <summary>
+    /// Time in seconds by which the results may run ahead of the real time. More than what frames usually start too early.
+    /// </summary>
+    const float MaximumLead = 0.003f;
+
     float average, debt;
 
     /// <summary>
@@ -31,6 +36,12 @@ public struct FramePacer
         debt += counted;
         //Pay back what is missing over several frames.
         var result = Math.Clamp(average + (debt - average) * 0.1f, 0, 2 * average);
+        if (result > debt + MaximumLead)
+        {
+            //The frames became shorter for good. Going on with the old duration would look like a burst of speed until the average has followed.
+            result = debt + MaximumLead;
+            average += (dt - average) * 0.2f;
+        }
         debt -= result;
         return result;
     }

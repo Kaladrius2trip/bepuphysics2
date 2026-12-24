@@ -19,6 +19,10 @@ class Program
     {
         if (!System.OperatingSystem.IsLinux() || !System.IO.File.Exists("/proc/driver/nvidia/version"))
             return;
+        //The kernel module can be there without its OpenGL library, for example in a container. Asking for a missing library would leave no OpenGL at all.
+        if (!System.Runtime.InteropServices.NativeLibrary.TryLoad("libGLX_nvidia.so.0", out var library))
+            return;
+        System.Runtime.InteropServices.NativeLibrary.Free(library);
         SetNativeVariable("__NV_PRIME_RENDER_OFFLOAD", "1", 0);
         SetNativeVariable("__GLX_VENDOR_LIBRARY_NAME", "nvidia", 0);
     }

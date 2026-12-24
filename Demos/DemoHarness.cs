@@ -19,6 +19,8 @@ public class DemoHarness : IDisposable
 
     bool showControls;
     bool showConstraints = true;
+    //What the user chose for the demos that show constraints by default. The others always start without them and don't change this.
+    bool showConstraintsByChoice = true;
     bool showContacts;
     bool showBoundingBoxes;
     int frameCount;
@@ -42,7 +44,7 @@ public class DemoHarness : IDisposable
         {
             demo.Dispose();
             demo = demoSet.Build(demoIndex, content, loop.Camera, loop.Surface);
-            showConstraints = demo.ShowConstraintsByDefault;
+            showConstraints = demo.ShowConstraintsByDefault && showConstraintsByChoice;
             //Forcing a full blocking collection makes it a little easier to distinguish some memory issues.
             GC.Collect(int.MaxValue, GCCollectionMode.Forced, true, true);
         }
@@ -281,6 +283,8 @@ public class DemoHarness : IDisposable
             if (controls.ShowConstraints.WasTriggered(input))
             {
                 showConstraints = !showConstraints;
+                if (demo.ShowConstraintsByDefault)
+                    showConstraintsByChoice = showConstraints;
             }
             if (controls.ShowContacts.WasTriggered(input))
             {

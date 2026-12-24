@@ -468,6 +468,70 @@ public class RcCarTests(ITestOutputHelper output)
             Assert.InRange(pacer.Update(1 / frameRate), 0.8f / frameRate, 1.2f / frameRate);
     }
 
+    /// <summary>
+    /// The frame rate rises for good, for example because the window moved to a faster display.
+    /// </summary>
+    [Theory]
+    [InlineData(30, 60, 0)]
+    [InlineData(30, 144, 0)]
+    [InlineData(60, 144, 0)]
+    [InlineData(60, 240, 0)]
+    [InlineData(30, 144, 0.002f)]
+    [InlineData(60, 144, 0.002f)]
+    public void FramePacerFollowsAHigherFrameRate(float slowRate, float fastRate, float jitter)
+    {
+        var pacer = new FramePacer();
+        for (int i = 0; i < 200; ++i)
+            pacer.Update(1 / slowRate);
+        var random = new Random(1);
+        float previousStart = 0, lead = 0, largestLead = 0, smallestLead = 0, fastest = 0, slowestLater = float.MaxValue, fastestLater = 0;
+        for (int i = 1; i <= 400; ++i)
+        {
+            var start = i / fastRate + (random.NextSingle() - 0.5f) * jitter;
+            var dt = start - previousStart;
+            previousStart = start;
+            var result = pacer.Update(dt);
+            lead += result - dt;
+            largestLead = MathF.Max(largestLead, lead);
+            smallestLead = MathF.Min(smallestLead, lead);
+            fastest = MathF.Max(fastest, result * fastRate);
+            if (i > 30)
+            {
+                slowestLater = MathF.Min(slowestLater, result * fastRate);
+                fastestLater = MathF.Max(fastestLater, result * fastRate);
+            }
+        }
+        output.WriteLine($"{slowRate} to {fastRate}: up to {fastest:0.00} times too fast, ahead by up to {largestLead * 1000:0.0} ms, behind by up to {-smallestLead * 1000:0.0} ms, after 30 frames between {slowestLater:0.00} and {fastestLater:0.00}");
+        Assert.InRange(fastest, 0, 1.75f);
+        Assert.InRange(largestLead, 0, 0.004f);
+        Assert.InRange(smallestLead, -0.004f, 0);
+        Assert.InRange(slowestLater, 0.9f, 1);
+        Assert.InRange(fastestLater, 1, 1.1f);
+        Assert.Equal(0, pacer.SkippedTime);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FreeCameraIsLeftAlone(bool stopTour)
+    {
+        using var demo = new RcCarDemo { TimestepBudget = double.PositiveInfinity };
+        var camera = new Camera(1, 1, 0.1f, 100);
+        demo.Initialize(null, camera);
+        demo.Update(null, camera, null, 1 / 60f);
+        demo.SetFollowCar(camera, false);
+        (camera.Position, camera.Yaw, camera.Pitch) = (new Vector3(1, 2, 3), 0.4f, 0.5f);
+        if (stopTour)
+            demo.StopTour(camera);
+        //The tour changes its view several times during a lap.
+        for (int i = 0; i < 60 * (stopTour ? 2 : 60) && demo.CompletedTours < 1; ++i)
+            demo.Update(null, camera, null, 1 / 60f);
+        Assert.Equal((new Vector3(1, 2, 3), 0.4f, 0.5f), (camera.Position, camera.Yaw, camera.Pitch));
+        demo.SetFollowCar(camera, true);
+        demo.Update(null, camera, null, 1 / 60f);
+        Assert.InRange(Vector3.Distance(camera.Position, demo.Car.Body.Pose.Position), 7, 9);
+    }
+
     [Fact]
     public void SlowComputerGetsSlowerTimeInsteadOfMoreTimesteps()
     {
