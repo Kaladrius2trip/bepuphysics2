@@ -167,6 +167,8 @@ public class RcCarDemo : Demo
         followCar = value;
         if (followCar)
             SetView(camera, view);
+        else if (automaticCamera)
+            view = View.Chase; //The tour chose the view, not the user, so don't keep the cage hidden for it.
     }
 
     void Place(in RigidPose pose)

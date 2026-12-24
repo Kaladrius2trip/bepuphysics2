@@ -469,6 +469,37 @@ public class RcCarTests(ITestOutputHelper output)
     }
 
     /// <summary>
+    /// Some frames start right after the one before. The long frames in between are no hitches, whatever came before.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0.0005f, 0.0328f)]
+    [InlineData(1, 0.003f, 0.0303f)]
+    [InlineData(2, 0.004f, 0.0253f)]
+    [InlineData(2, 0.006f, 0.038f)]
+    [InlineData(2, 0.005f, 0.04f)]
+    public void FramePacerLosesNoTimeInUnevenFrames(int shortCount, float shortFrame, float longFrame)
+    {
+        foreach (var (earlierFrame, earlierCount) in new[] { (0.0003f, 1), (0.001f, 10), (1 / 144f, 300), (1 / 60f, 300), (1 / 30f, 300) })
+        {
+            var pacer = new FramePacer();
+            for (int i = 0; i < earlierCount; ++i)
+                pacer.Update(earlierFrame);
+            float real = 0, paced = 0;
+            for (int i = 0; i < 1200; ++i)
+            {
+                var dt = i % (shortCount + 1) < shortCount ? shortFrame : longFrame;
+                var result = pacer.Update(dt);
+                //The pace needs a moment to follow.
+                if (i < 600)
+                    continue;
+                real += dt;
+                paced += result;
+            }
+            Assert.InRange(paced / real, 0.995f, 1.005f);
+        }
+    }
+
+    /// <summary>
     /// The frame rate rises for good, for example because the window moved to a faster display.
     /// </summary>
     [Theory]
