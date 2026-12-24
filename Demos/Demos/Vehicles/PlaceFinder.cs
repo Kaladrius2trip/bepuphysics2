@@ -204,11 +204,18 @@ public sealed class PlaceFinder(Simulation simulation, BufferPool pool)
     }
 
     /// <summary>
-    /// Finds a free place at a point of the vehicle's course or, if something is in the way there, at the next possible point.
+    /// Gets whether no other vehicle is above, below or inside the given vehicle if its chassis has the given pose.
     /// </summary>
-    /// <param name="vehicles">All vehicles. The others are obstacles and not ground to stand on.</param>
-    /// <param name="distance">Point of the course to start from. Returns the point that was chosen.</param>
-    public RigidPose Find(Vehicle vehicle, ReadOnlySpan<Vehicle> vehicles, ref float distance)
+    public bool IsFree(Vehicle vehicle, ReadOnlySpan<Vehicle> vehicles, in RigidPose pose)
+    {
+        Collect(vehicle, vehicles);
+        return !TouchesObstacle(pose);
+    }
+
+    /// <summary>
+    /// Collects the parts of a vehicle, and all other vehicles as obstacles.
+    /// </summary>
+    void Collect(Vehicle vehicle, ReadOnlySpan<Vehicle> vehicles)
     {
         parts.Clear();
         obstacles.Clear();
@@ -225,13 +232,6 @@ public sealed class PlaceFinder(Simulation simulation, BufferPool pool)
             if (shape.Exists)
                 AddParts(shape, local, wheels.Contains(handle.Value));
         }
-        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
-        foreach (var part in parts)
-        {
-            simulation.Shapes[part.Shape.Type].ComputeBounds(part.Shape.Index, part.Pose, out var partMin, out var partMax);
-            min = Vector3.Min(min, partMin);
-            max = Vector3.Max(max, partMax);
-        }
         foreach (var other in vehicles)
         {
             if (other == vehicle)
@@ -246,6 +246,23 @@ public sealed class PlaceFinder(Simulation simulation, BufferPool pool)
                 simulation.Shapes[shape.Type].ComputeBounds(shape.Index, body.Pose, out var bodyMin, out var bodyMax);
                 obstacles.Add((bodyMin, bodyMax));
             }
+        }
+    }
+
+    /// <summary>
+    /// Finds a free place at a point of the vehicle's course or, if something is in the way there, at the next possible point.
+    /// </summary>
+    /// <param name="vehicles">All vehicles. The others are obstacles and not ground to stand on.</param>
+    /// <param name="distance">Point of the course to start from. Returns the point that was chosen.</param>
+    public RigidPose Find(Vehicle vehicle, ReadOnlySpan<Vehicle> vehicles, ref float distance)
+    {
+        Collect(vehicle, vehicles);
+        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+        foreach (var part in parts)
+        {
+            simulation.Shapes[part.Shape.Type].ComputeBounds(part.Shape.Index, part.Pose, out var partMin, out var partMax);
+            min = Vector3.Min(min, partMin);
+            max = Vector3.Max(max, partMax);
         }
 
         var course = vehicle.Course;

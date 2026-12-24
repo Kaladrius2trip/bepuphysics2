@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Collidables;
@@ -255,7 +256,7 @@ public class VehicleParkTests(ITestOutputHelper output)
                 Assert.InRange(moved, -2, 4 * reach);
                 farthest = MathF.Max(farthest, moved);
             });
-            //From farther behind, the vehicle may drive up to the other one, but then it must get past it.
+            //From farther behind, the vehicle may drive up to the other one, but then it must get past it. A remote controlled car finds the other one parked beside the course.
             if (offset > -reach)
                 Assert.True(failure == null, failure);
         }
@@ -452,6 +453,61 @@ public class VehicleParkTests(ITestOutputHelper output)
     }
 
     /// <summary>
+    /// The car that is parked for the tour of the other one must stand straight beside the course and touch nothing. If that is not possible, it stays where it is.
+    /// </summary>
+    [Fact]
+    public void RcCarIsParkedClearOfEverything()
+    {
+        void Check(string name, Action<VehicleParkDemo> prepare, bool bothPlacesTaken = false)
+        {
+            using var demo = Create(out var camera);
+            demo.SwitchTo(0, camera);
+            Vehicle active = demo.Vehicles[0], parked = demo.Vehicles[4];
+            //Out on the course, unless the test puts it somewhere else.
+            parked.Place(parked.Course.GetPose(120, parked.RideHeight * 1.2f));
+            prepare(demo);
+            var before = parked.Body.Pose.Position;
+            demo.StartTour();
+            var position = parked.Body.Pose.Position;
+            if (bothPlacesTaken)
+            {
+                Assert.Equal(before, position);
+                return;
+            }
+            Assert.True(MathF.Abs(MathF.Abs(position.X) - 4) < 0.4f && MathF.Abs(position.Z) < 0.4f, $"{name}: the car stands at {position}.");
+            Assert.InRange(QuaternionEx.Transform(Vector3.UnitZ, parked.Body.Pose.Orientation).Z, 0.97f, 1);
+            foreach (var other in demo.Vehicles)
+            {
+                if (other == parked)
+                    continue;
+                foreach (var a in GetPartBounds(demo, parked))
+                {
+                    foreach (var b in GetPartBounds(demo, other))
+                        Assert.False(a.Min.X < b.Max.X && a.Max.X > b.Min.X && a.Min.Z < b.Max.Z && a.Max.Z > b.Min.Z, $"{name}: the car overlaps {other.Name}.");
+                }
+            }
+        }
+        RigidPose Turn(Vehicle vehicle, Vector3 position, float yaw) => new(position with { Y = vehicle.RideHeight }, QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, yaw));
+        Check("nothing around", demo => { });
+        foreach (var yaw in new[] { -MathF.PI / 2, MathF.PI / 2 })
+            Check("active car across the start, too close to both places", demo => demo.Vehicles[0].Place(Turn(demo.Vehicles[0], default, yaw)), true);
+        foreach (var side in new[] { -4, 4 })
+        {
+            Check("active car on one of the places", demo => demo.Vehicles[0].Place(Turn(demo.Vehicles[0], new Vector3(side, 0, 0), 0)));
+            Check("car across its place", demo => demo.Vehicles[4].Place(Turn(demo.Vehicles[4], new Vector3(side * 0.8f, 0, 0), MathF.PI / 2)));
+            Check("car too close to the course", demo => demo.Vehicles[4].Place(Turn(demo.Vehicles[4], new Vector3(side * 0.8f, 0, 0), 0)));
+            //A wheel of the trailer stands on one of the places, and its bed reaches over the other one.
+            Check("trailer", demo =>
+            {
+                var truck = demo.Vehicles[3];
+                var chassis = truck.Bodies[0].Pose;
+                var wheel = truck.Bodies.Where(body => demo.Simulation.Bodies[body.Body].Collidable.Shape.Type == Cylinder.Id).Select(body => body.Pose.Position - chassis.Position).MinBy(offset => QuaternionEx.Transform(offset, Quaternion.Conjugate(chassis.Orientation)).Z);
+                truck.Place(new RigidPose(new Vector3(side - wheel.X, chassis.Position.Y, -wheel.Z), chassis.Orientation));
+            }, true);
+        }
+    }
+
+    /// <summary>
     /// While the car that consists only of constraints is awake, the whole park is simulated with its expensive settings.
     /// </summary>
     [Fact]
@@ -510,6 +566,14 @@ public class VehicleParkTests(ITestOutputHelper output)
             }
             return forces;
         }
+        float GetTireForce()
+        {
+            var tires = demo.Tires;
+            var patches = new List<TirePatchForces>();
+            for (int i = 0; i < tractor.WheelCount; ++i)
+                tires.GetForces(tractor.GetWheel(i), tires.SubstepDuration, patches);
+            return patches.Sum(patch => patch.Force.Length());
+        }
         string GetStatus()
         {
             var lines = new List<string>();
@@ -518,6 +582,8 @@ public class VehicleParkTests(ITestOutputHelper output)
         }
         var forces = GetForces();
         var status = GetStatus();
+        var tireForce = GetTireForce();
+        Assert.True(tireForce > 0);
         output.WriteLine(status);
         Assert.DoesNotContain("with 0.0 torque", status);
         foreach (var index in new[] { 4, 2 })
@@ -532,6 +598,7 @@ public class VehicleParkTests(ITestOutputHelper output)
             for (int i = 0; i < forces.Count; ++i)
                 Assert.True(MathF.Abs(newForces[i].Force - forces[i].Force) <= 1e-3f * forces[i].Force, $"{forces[i].Vehicle}: a force of {forces[i].Force} changed to {newForces[i].Force}.");
             Assert.Equal(status, GetStatus());
+            Assert.InRange(GetTireForce(), 0.999f * tireForce, 1.001f * tireForce);
         }
     }
 

@@ -194,7 +194,6 @@ public sealed unsafe class Tires : IDisposable
     Worker[] workers = { new() };
     readonly List<Report> reports = new();
     readonly List<int> activeTires = new();
-    float timestepDuration = 1 / 60f;
     IThreadDispatcher dispatcher;
     int nextJob;
     readonly Action<int> measureWorker;
@@ -351,9 +350,13 @@ public sealed unsafe class Tires : IDisposable
     }
 
     /// <summary>
-    /// Duration of the substeps of the last timestep.
+    /// Duration of the last timestep. Whoever scales the accumulated impulses for another duration has to set it, too, so that forces are still right before the next timestep.
     /// </summary>
-    public float SubstepDuration => timestepDuration / simulation.Solver.SubstepCount;
+    public float TimestepDuration { get; set; } = 1 / 60f;
+    /// <summary>
+    /// Duration of the substeps that the accumulated impulses belong to.
+    /// </summary>
+    public float SubstepDuration => TimestepDuration / simulation.Solver.SubstepCount;
 
     struct ImpulseCollector : IForEach<float>
     {
@@ -568,7 +571,7 @@ public sealed unsafe class Tires : IDisposable
                 tire.ReportStart = i;
         }
 
-        timestepDuration = dt;
+        TimestepDuration = dt;
         dispatcher = threadDispatcher;
         nextJob = -1;
         if (threadDispatcher != null && reports.Count > 4)
@@ -682,7 +685,7 @@ public sealed unsafe class Tires : IDisposable
         var shapeIndex = shape.Index;
 
         //Look beyond the surface of the tire as far as the wheel could get in this timestep.
-        var reach = description.Radius * 0.02f + relativeVelocity.Length() * timestepDuration;
+        var reach = description.Radius * 0.02f + relativeVelocity.Length() * TimestepDuration;
         var halfWidth = description.Width * 0.5f;
         var lanes = description.Lanes;
         var rings = description.Rings;

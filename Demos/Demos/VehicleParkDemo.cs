@@ -146,7 +146,7 @@ public class VehicleParkDemo : Demo
             return;
         //Resting vehicles stand on the impulses of their last substep. A shorter substep needs smaller ones for the same forces.
         solver.ScaleAccumulatedImpulses(most.StepDuration / settings.SubstepCount / (StepDuration / solver.SubstepCount));
-        StepDuration = most.StepDuration;
+        StepDuration = tires.TimestepDuration = most.StepDuration;
         solver.SubstepCount = settings.SubstepCount;
         solver.VelocityIterationCount = settings.VelocityIterationCount;
     }
@@ -243,23 +243,22 @@ public class VehicleParkDemo : Demo
 
     /// <summary>
     /// Brings a vehicle back to where it stood at the start, or to the place of the active one if that is taken. Otherwise, the active vehicle would run into it.
+    /// If both places are taken, it stays where it is, and the active vehicle is put back past it when it gets stuck.
     /// </summary>
     void Park(Vehicle vehicle)
     {
-        bool IsNear(Vehicle other, Vector3 position, float distance) => Vector3.DistanceSquared(other.Body.Pose.Position with { Y = position.Y }, position) < distance * distance;
-        RigidPose own = vehicle.Bodies[0].Pose, active = ActiveVehicle.Bodies[0].Pose;
-        if (IsNear(vehicle, own.Position, 1) || IsNear(vehicle, active.Position, 1))
-            return;
-        foreach (var pose in new[] { own, active })
+        RigidPose own = vehicle.Bodies[0].Pose, active = ActiveVehicle.Bodies[0].Pose, current = vehicle.Body.Pose;
+        bool IsAt(in RigidPose place)
         {
-            var isFree = true;
-            foreach (var other in vehicles)
-                isFree &= other == vehicle || !IsNear(other, pose.Position, other.WheelBase + 0.2f * vehicle.WheelBase);
-            if (!isFree)
-                continue;
-            Place(vehicle, pose);
-            return;
+            var offset = current.Position - place.Position;
+            return offset.LengthSquared() < 0.09f && Vector3.Dot(QuaternionEx.Transform(Vector3.UnitZ, current.Orientation), QuaternionEx.Transform(Vector3.UnitZ, place.Orientation)) > 0.98f;
         }
+        if (IsAt(own) || IsAt(active))
+            return;
+        if (placeFinder.IsFree(vehicle, vehicles, own))
+            Place(vehicle, own);
+        else if (placeFinder.IsFree(vehicle, vehicles, active))
+            Place(vehicle, active);
     }
 
     //Pure pursuit: steer along the circle through a point ahead on the line.
