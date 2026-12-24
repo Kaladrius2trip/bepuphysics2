@@ -206,11 +206,11 @@ namespace BepuPhysics.Constraints
             Vector3Wide.Subtract(wsvA.Angular, wsvB.Angular, out var difference);
             Matrix2x3Wide.TransformByTransposeWithoutOverlap(difference, jacobianA, out var csv);
             Symmetric2x2Wide.TransformWithoutOverlap(csv, effectiveMass, out var csi);
+            Vector2Wide.Subtract(biasImpulse, csi, out csi);
             Vector2Wide.Scale(csi, effectiveMassCFMScale, out csi);
             //csi = projection.BiasImpulse - accumulatedImpulse * projection.SoftnessImpulseScale - (csiaLinear + csiaAngular + csibLinear + csibAngular);
             Vector2Wide.Scale(accumulatedImpulses, softnessImpulseScale, out var softnessContribution);
-            Vector2Wide.Add(softnessContribution, csi, out csi);
-            Vector2Wide.Subtract(biasImpulse, csi, out csi);
+            Vector2Wide.Subtract(csi, softnessContribution, out csi);
 
             Vector2Wide.Add(accumulatedImpulses, csi, out accumulatedImpulses);
 
