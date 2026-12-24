@@ -76,8 +76,9 @@ namespace BepuPhysics.Constraints
             //Compute the position error and bias velocities.
             //Now we just have the slight annoyance that our error function contains inverse trigonometry.
             //We'll just use:
-            //atan(dot(hingeAxisBOnPlaneX, hingeAxisA), dot(hingeAxisBOnPlaneX, constraintAxisAY)) = 
-            //sign(dot(hingeAxisBOnPlaneX, constraintAxisAY)) * acos(dot(hingeAxisA, hingeAxisBOnPlaneX / ||hingeAxisBOnPlaneX||))
+            //atan(dot(hingeAxisBOnPlaneX, hingeAxisA), dot(hingeAxisBOnPlaneX, constraintAxisAY))
+            //Don't use acos on the normalized dot product here: near zero error (where a hinge spends nearly all of its time), the dot product can't represent the angle.
+            //The result would jump by hundreds of microradians between frames, and a stiff hinge would turn that into velocity and never let the bodies rest.
             //TODO: You could probably speed this up a bunch with some alternative approximations if you're willing to accept more error.
             //V1 abandoned the inverse trig and just used a dot product equivalent, which... had issues, but hey it's cheap.
             Vector3Wide.Dot(hingeAxisB, jacobianA.X, out var hingeAxisBDotX);
@@ -101,13 +102,10 @@ namespace BepuPhysics.Constraints
 
             Vector3Wide.Dot(hingeAxisBOnPlaneX, hingeAxisA, out var hbxha);
             Vector3Wide.Dot(hingeAxisBOnPlaneY, hingeAxisA, out var hbyha);
-            //We could probably get away with an acos approximation of something like (1 - x) * pi/2, but we'll do just a little more work:
-            errorAngles.X = MathHelper.Acos(hbxha);
-            errorAngles.Y = MathHelper.Acos(hbyha);
             Vector3Wide.Dot(hingeAxisBOnPlaneX, jacobianA.Y, out var hbxay);
             Vector3Wide.Dot(hingeAxisBOnPlaneY, jacobianA.X, out var hbyax);
-            errorAngles.X = Vector.ConditionalSelect(Vector.LessThan(hbxay, Vector<float>.Zero), errorAngles.X, -errorAngles.X);
-            errorAngles.Y = Vector.ConditionalSelect(Vector.LessThan(hbyax, Vector<float>.Zero), -errorAngles.Y, errorAngles.Y);
+            errorAngles.X = -MathHelper.Atan2(hbxay, hbxha);
+            errorAngles.Y = MathHelper.Atan2(hbyax, hbyha);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

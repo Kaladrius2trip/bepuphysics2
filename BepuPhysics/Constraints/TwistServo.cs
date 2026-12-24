@@ -119,14 +119,13 @@ namespace BepuPhysics.Constraints
             //Compute the position error and bias velocities.
             //Now we just have the slight annoyance that our error function contains inverse trigonometry.
             //We'll just use:
-            //atan(dot(alignedBasisBX, basisAX), dot(alignedBasisBX, basisAY)) = 
-            //sign(dot(alignedBasisBX, basisAY)) * acos(dot(alignedBasisBX, basisAX))
+            //atan(dot(alignedBasisBX, basisAX), dot(alignedBasisBX, basisAY))
+            //acos(dot(alignedBasisBX, basisAX)) would be cheaper, but it can't represent small angles; see AngularHinge.
             QuaternionWide.GetQuaternionBetweenNormalizedVectors(basisBZ, basisA.Z, out var aligningRotation);
             QuaternionWide.TransformWithoutOverlap(basisBX, aligningRotation, out var alignedBasisBX);
             Vector3Wide.Dot(alignedBasisBX, basisA.X, out var x);
             Vector3Wide.Dot(alignedBasisBX, basisA.Y, out var y);
-            var absAngle = MathHelper.Acos(x);
-            angle = Vector.ConditionalSelect(Vector.LessThan(y, Vector<float>.Zero), -absAngle, absAngle);
+            angle = MathHelper.Atan2(y, x);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
