@@ -111,6 +111,8 @@ public sealed class TractorVehicle : Vehicle
     static readonly Vector3 green = new(0.03f, 0.25f, 0.05f), dark = new(0.05f), yellow = new(0.85f, 0.6f, 0.02f), metal = new(0.35f, 0.36f, 0.38f);
     //In the order of the boxes in Tractor.CreateFrame.
     static readonly Vector3[] frameColors = { dark, dark, green, dark, dark, dark, dark, yellow, yellow, metal, dark };
+    //The rails, the front axle and the beam under the seat stay when the body is hidden.
+    static readonly bool[] isBody = { false, false, true, false, false, false, true, true, true, true, true };
 
     static readonly VehicleView[] views =
     {
@@ -190,6 +192,8 @@ public sealed class TractorVehicle : Vehicle
         ref var children = ref shapes.GetShape<Compound>(Body.Collidable.Shape.Index).Children;
         for (int i = 0; i < children.Length; ++i)
         {
+            if (isBody[i] && !showBody)
+                continue;
             RigidPose.MultiplyWithoutOverlap(new RigidPose(children[i].LocalPosition, children[i].LocalOrientation), pose, out var childPose);
             renderer.Shapes.AddShape(shapes, children[i].ShapeIndex, childPose, frameColors[i]);
         }
