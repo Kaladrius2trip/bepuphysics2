@@ -1258,6 +1258,8 @@ namespace BepuPhysics.Constraints
         {
             inertia.InverseMass = localInertia.InverseMass;
             PoseIntegration.RotateInverseInertia(localInertia.InverseInertiaTensor, orientation, out inertia.InverseInertiaTensor);
+            //The angular integration below changes all lanes, including the ones that have already been integrated by an earlier batch.
+            var previousVelocity = velocity;
             if (integratorCallbacks.AngularIntegrationMode == AngularIntegrationMode.ConserveMomentum)
             {
                 //Yes, that's integrating backwards to get a previous orientation to convert to momentum. Yup, that's a bit janky.
@@ -1270,7 +1272,6 @@ namespace BepuPhysics.Constraints
             }
             if (typeof(TBatchIntegrationMode) == typeof(BatchShouldConditionallyIntegrate))
             {
-                var previousVelocity = velocity;
                 integratorCallbacks.IntegrateVelocity(bodyIndices, position, orientation, localInertia, integrationMask, workerIndex, new Vector<float>(dt), ref velocity);
                 //It would be annoying to make the user handle masking velocity writes to inactive lanes, so we handle it internally.
                 Vector3Wide.ConditionalSelect(integrationMask, velocity.Linear, previousVelocity.Linear, out velocity.Linear);
