@@ -40,7 +40,7 @@ namespace BepuPhysics.CollisionDetection.SweepTasks
                 for (int i = 0; i < overlaps.Count; ++i)
                 {
                     var childIndex = overlaps.Overlaps[i];
-                    if (filter.AllowTest(flipRequired ? 0 : childIndex, flipRequired ? childIndex : 0))
+                    if (filter.AllowTest(flipRequired ? childIndex : 0, flipRequired ? 0 : childIndex))
                     {
                         compound.GetPosedLocalChild(childIndex, out var childShape, out var childPose);
                         if (task.Sweep(
