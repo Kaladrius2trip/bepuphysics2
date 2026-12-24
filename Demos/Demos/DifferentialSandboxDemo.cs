@@ -193,8 +193,7 @@ public class DifferentialSandboxDemo : Demo
 
     public override void Render(Renderer renderer, Camera camera, Input input, TextBuilder text, Font font)
     {
-        //Demo.Update takes timesteps of 1/144 of a second.
-        var substepDuration = 1f / (144 * Simulation.Solver.SubstepCount);
+        var substepDuration = TimestepDuration / Simulation.Solver.SubstepCount;
         var y = renderer.Surface.Resolution.Y - 250f;
         void Line(string line)
         {

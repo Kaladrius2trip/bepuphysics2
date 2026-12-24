@@ -68,7 +68,8 @@ public sealed class GearNetworkValidator
         {
             // Same component already: the loop implies w_to/w_from = ratioTo/ratioFrom. It must match the requested ratio.
             var implied = ratioTo / ratioFrom;
-            if (MathF.Abs(implied - ratio) > RelativeTolerance * MathF.Max(1f, MathF.Abs(ratio)))
+            // Relative to the ratios themselves: reduction chains have ratios far below 1. Written so that an implied ratio that is not finite is rejected, too.
+            if (!(MathF.Abs(implied - ratio) <= RelativeTolerance * MathF.Min(MathF.Abs(implied), MathF.Abs(ratio))))
             {
                 warnings.Add($"inconsistent gear loop: coupling {from}->{to} ratio {ratio:0.###} conflicts with implied ratio {implied:0.###}");
                 return false;

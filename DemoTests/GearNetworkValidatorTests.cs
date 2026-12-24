@@ -34,6 +34,18 @@ public class GearNetworkValidatorTests
         Assert.Single(v.Warnings);
     }
 
+    [Theory]
+    [InlineData(0.0001f, true)]
+    [InlineData(-0.0001f, false)]
+    [InlineData(0.0002f, false)]
+    public void ReductionChain_ComparesSmallRatios(float ratio, bool isConsistent)
+    {
+        var v = new GearNetworkValidator();
+        Assert.True(v.AddGear(1, 2, 0.01f));
+        Assert.True(v.AddGear(2, 3, 0.01f)); // w3 = 0.0001 w1
+        Assert.Equal(isConsistent, v.AddGear(1, 3, ratio));
+    }
+
     [Fact]
     public void DegenerateRatio_Rejected()
     {
