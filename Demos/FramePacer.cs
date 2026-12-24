@@ -22,10 +22,12 @@ public struct FramePacer
     {
         if (average == 0)
             average = dt;
-        //Catching up after a hitch would look like a burst of speed, so that time is dropped. If the frames stay slow, the average follows within a few frames.
-        var counted = dt > 0.02f && dt > 2.5f * average ? average : dt;
+        //Catching up after a hitch would look like a burst of speed, so that time is dropped. If the frames stay slow, the average follows step by step.
+        var isHitch = dt > 0.02f && dt > 2.5f * average;
+        var counted = isHitch ? average : dt;
         SkippedTime += dt - counted;
-        average += (dt - average) * 0.05f;
+        //One long frame must hardly change the average, or the next frames would be far too long and then stop.
+        average += ((isHitch ? 2.5f * average : dt) - average) * 0.05f;
         debt += counted;
         //Pay back what is missing over several frames.
         var result = Math.Clamp(average + (debt - average) * 0.1f, 0, 2 * average);

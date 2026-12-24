@@ -454,6 +454,20 @@ public class RcCarTests(ITestOutputHelper output)
         Assert.InRange(steps * demo.StepDuration, 4.99f, 5.01f);
     }
 
+    [Theory]
+    [InlineData(60, 0.25f)]
+    [InlineData(60, 10)]
+    [InlineData(144, 1)]
+    public void FramePacerKeepsItsPaceAfterAHitch(float frameRate, float hitch)
+    {
+        var pacer = new FramePacer();
+        for (int i = 0; i < 200; ++i)
+            pacer.Update(1 / frameRate);
+        Assert.InRange(pacer.Update(hitch), 0.8f / frameRate, 1.2f / frameRate);
+        for (int i = 0; i < 200; ++i)
+            Assert.InRange(pacer.Update(1 / frameRate), 0.8f / frameRate, 1.2f / frameRate);
+    }
+
     [Fact]
     public void SlowComputerGetsSlowerTimeInsteadOfMoreTimesteps()
     {
