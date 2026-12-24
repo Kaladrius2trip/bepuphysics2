@@ -71,6 +71,20 @@ namespace DemoRenderer
         public void Update(Span<T> newValues, int count, int sourceOffset = 0, int destinationOffset = 0) =>
             GL.NamedBufferSubData(buffer, (IntPtr)(destinationOffset * Stride), count * Stride, ref newValues[sourceOffset]);
 
+        /// <summary>
+        /// Gets the number of elements that the start of a range given to <see cref="Bind(int, int, int)"/> must be a multiple of.
+        /// </summary>
+        public static int GetRangeAlignment()
+        {
+            GL.GetInteger((GetPName)All.ShaderStorageBufferOffsetAlignment, out int alignment);
+            return alignment / (int)System.Numerics.BigInteger.GreatestCommonDivisor(alignment, Stride);
+        }
+
+        /// <summary>
+        /// Binds a part of the buffer, which the shader sees as if it was all of it.
+        /// </summary>
+        public void Bind(int index, int start, int count) => GL.BindBufferRange((BufferRangeTarget)target, index, buffer, (IntPtr)(start * Stride), count * Stride);
+
         public void Bind(int index) => GL.BindBufferBase((BufferRangeTarget)target, index, buffer);
         protected override void DoDispose() => GL.DeleteBuffer(buffer);
     }
