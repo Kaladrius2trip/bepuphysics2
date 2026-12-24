@@ -464,6 +464,8 @@ namespace BepuPhysics.CollisionDetection
                         //Note that the test triangles detected by querying may exceed the count in extremely rare cases, so it's not safe to use AllocateUnsafely without some extra work.
                         //Resizing invalidates table indices, so do any that ahead of time.
                         testTriangles.EnsureCapacity(testTriangles.Count + enumerator.List.Count, pool);
+                        //A resize moves the values too.
+                        sourceTriangle = ref testTriangles.Values[i];
                         for (int j = 0; j < enumerator.List.Count; ++j)
                         {
                             var triangleIndexInMesh = enumerator.List[j];
