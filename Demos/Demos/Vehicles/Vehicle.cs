@@ -31,6 +31,10 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     public BodyReference Body => simulation.Bodies[Chassis];
     public bool Soft { get; private set; }
 
+    /// <summary>
+    /// All bodies that belong to the vehicle, first the chassis, with their poses relative to each other when it stands.
+    /// </summary>
+    public abstract IReadOnlyList<(BodyHandle Body, RigidPose Pose)> Bodies { get; }
     public abstract BodyHandle GetWheel(int index);
     protected abstract TireDescription GetTireDescription(int index);
     /// <summary>

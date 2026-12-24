@@ -244,7 +244,7 @@ public sealed class MonsterTruckModel
             else
                 gears.Draw(renderer, shapes, center, left, right, shaftTurn, GearScale);
             Vector3 shaftStart = ToWorld(chassis, transferCase + new Vector3(0, 0, 1.2f * end)), shaftEnd = ToWorld(axlePose, new Vector3(0, 0, -1.25f * GearScale * end));
-            links.DrawRod(renderer, shapes, shaftStart, shaftEnd, 0.45f, new Vector3(0.9f, 0.12f, 0.08f), shaftTurn * -end);
+            links.DrawRod(renderer, shapes, shaftStart, shaftEnd, 0.45f, new Vector3(0.9f, 0.12f, 0.08f), shaftTurn * end);
             for (int side = -1; side <= 1; side += 2)
             {
                 //Four links hold each axle.

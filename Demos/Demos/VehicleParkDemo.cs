@@ -34,6 +34,7 @@ public class VehicleParkDemo : Demo
     Arena arena;
     DifferentialStands stands;
     PoseHistory poses;
+    PlaceFinder placeFinder;
     Vehicle[] vehicles;
     int active, view;
     FollowCamera follow;
@@ -103,6 +104,7 @@ public class VehicleParkDemo : Demo
         arena = new Arena(Simulation, BufferPool, properties);
         stands = new DifferentialStands(Simulation, properties, new RigidPose(new Vector3(-255, RcTrack.PlainHeight, -160), QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, MathF.PI)), 10);
         poses = new PoseHistory(Simulation);
+        placeFinder = new PlaceFinder(Simulation, BufferPool);
         vehicles =
         [
             new RcCarVehicle(Simulation, BufferPool, properties, tires),
@@ -185,19 +187,18 @@ public class VehicleParkDemo : Demo
     public void StopTour() => Touring = false;
 
     /// <summary>
-    /// Puts the active vehicle back onto its wheels at the closest point of its course.
+    /// Puts the active vehicle back onto its wheels at the closest point of its course where nothing is in the way.
     /// </summary>
     public void PutBack()
     {
         var vehicle = ActiveVehicle;
         courseDistance = vehicle.Course.FindDistance(vehicle.Body.Pose.Position, 0, vehicle.Course.Length, 1);
-        Place(vehicle, courseDistance);
+        PlaceOnCourse(vehicle);
     }
 
-    void Place(Vehicle vehicle, float distance)
+    void PlaceOnCourse(Vehicle vehicle)
     {
-        //High enough for the obstacles of the course.
-        vehicle.Place(vehicle.Course.GetPose(distance, vehicle.RideHeight * (vehicle == vehicles[0] ? 1.7f : 2)));
+        vehicle.Place(placeFinder.Find(vehicle, vehicles, ref courseDistance));
         poses.Clear();
         vehicle.RecordPoses();
         Interpolate(1);
@@ -225,7 +226,7 @@ public class VehicleParkDemo : Demo
         {
             ++RecoveryCount;
             stuckTime = 0;
-            Place(vehicle, courseDistance);
+            PlaceOnCourse(vehicle);
         }
     }
 

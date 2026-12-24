@@ -34,6 +34,7 @@ public sealed class RcCarVehicle : Vehicle
 
     public override string Name => "RC CAR";
     public override BodyHandle Chassis => car.Chassis;
+    public override IReadOnlyList<(BodyHandle Body, RigidPose Pose)> Bodies => car.Parts;
     public override BodyHandle GetWheel(int index) => car.GetWheel(index);
     protected override TireDescription GetTireDescription(int index) => car.CreateTireDescription();
     public override float RideHeight => RcCar.RideHeight;
@@ -148,6 +149,7 @@ public sealed class TractorVehicle : Vehicle
 
     public override string Name => "TRACTOR";
     public override BodyHandle Chassis => tractor.Body;
+    public override IReadOnlyList<(BodyHandle Body, RigidPose Pose)> Bodies => bodies;
     public override BodyHandle GetWheel(int index) => tractor.GetWheel(index);
     protected override TireDescription GetTireDescription(int index) => tireDescriptions[index];
     public override float RideHeight => Tractor.RideHeight * Scale;
@@ -270,6 +272,7 @@ public sealed class MonsterTruckVehicle : Vehicle
     public MonsterTruck Truck => truck;
     public override string Name => "MONSTER TRUCK";
     public override BodyHandle Chassis => truck.Chassis;
+    public override IReadOnlyList<(BodyHandle Body, RigidPose Pose)> Bodies => truck.Bodies;
     public override BodyHandle GetWheel(int index) => truck.GetWheel(index);
     protected override TireDescription GetTireDescription(int index) => MonsterTruck.CreateTireDescription();
     public override float RideHeight => MonsterTruck.RideHeight;

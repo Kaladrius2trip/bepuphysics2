@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using BepuPhysics;
@@ -90,6 +91,140 @@ public class VehicleParkTests(ITestOutputHelper output)
             Assert.False(vehicle.Body.Awake, $"{vehicle.Name} doesn't stop.");
             Assert.InRange(GetUp(vehicle), 0.7f, 1);
         }
+    }
+
+    /// <summary>
+    /// Puts the vehicle back near a point of its course and checks that it lands softly on its wheels and can drive on.
+    /// </summary>
+    static string TryPutBack(VehicleParkDemo demo, Camera camera, float distance, ref float fastest, Action check = null)
+    {
+        var vehicle = demo.ActiveVehicle;
+        demo.StopTour();
+        demo.Arena.Restore();
+        vehicle.Place(vehicle.Course.GetPose(distance, 5 * vehicle.WheelBase));
+        demo.PutBack();
+        check?.Invoke();
+        demo.Controls = new() { Brake = true };
+        float time = 0, speed = 0, smallestUp = 1;
+        for (; time < 0.5f; time += Dt)
+        {
+            demo.Update(null, camera, null, Dt);
+            speed = MathF.Max(speed, vehicle.Body.Velocity.Linear.Length());
+            smallestUp = MathF.Min(smallestUp, GetUp(vehicle));
+        }
+        fastest = MathF.Max(fastest, speed);
+        demo.Controls = default;
+        var recoveries = demo.RecoveryCount;
+        demo.StartTour();
+        for (time = 0; time < 12 && demo.TourDistance < 4 * vehicle.WheelBase; time += Dt)
+        {
+            demo.Update(null, camera, null, Dt);
+            smallestUp = MathF.Min(smallestUp, GetUp(vehicle));
+        }
+        //Gravity reaches this speed after falling by a fifth of the distance between the axles.
+        var allowedSpeed = MathF.Sqrt(2 * RcCar.Gravity * 0.2f * vehicle.WheelBase);
+        if (speed < allowedSpeed && smallestUp > 0.4f && demo.TourDistance >= 4 * vehicle.WheelBase && demo.RecoveryCount == recoveries)
+            return null;
+        return $"{distance:0}: up to {speed:0.0} of {allowedSpeed:0.0} while it settles, smallest up {smallestUp:0.00}, drove {demo.TourDistance:0.0}, recoveries {demo.RecoveryCount - recoveries}, now at {vehicle.Body.Pose.Position}";
+    }
+
+    [Theory]
+    [InlineData(0, 3)]
+    [InlineData(1, 8)]
+    [InlineData(2, 11)]
+    public void VehiclesCanBePutBackAnywhereOnTheirCourse(int index, float step)
+    {
+        using var demo = Create(out var camera);
+        demo.SwitchTo(index, camera);
+        var failures = new List<string>();
+        var fastest = 0f;
+        var count = 0;
+        for (var distance = 0f; distance < demo.ActiveVehicle.Course.Length; distance += step, ++count)
+        {
+            if (TryPutBack(demo, camera, distance, ref fastest) is { } failure)
+                failures.Add(failure);
+        }
+        output.WriteLine($"{demo.ActiveVehicle.Name}: {failures.Count} of {count} places fail, up to {fastest:0.0} while settling");
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    static (Vector3 Min, Vector3 Max) GetBounds(VehicleParkDemo demo, Vehicle vehicle)
+    {
+        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+        foreach (var (handle, _) in vehicle.Bodies)
+        {
+            var body = demo.Simulation.Bodies[handle];
+            if (!body.Collidable.Shape.Exists)
+                continue;
+            demo.Simulation.Shapes[body.Collidable.Shape.Type].ComputeBounds(body.Collidable.Shape.Index, body.Pose, out var bodyMin, out var bodyMax);
+            min = Vector3.Min(min, bodyMin);
+            max = Vector3.Max(max, bodyMax);
+        }
+        return (min, max);
+    }
+
+    /// <summary>
+    /// A parked vehicle stands on the course. The active one must not be put onto it, into it or right behind it.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 1, 120)]
+    [InlineData(1, 2, 500)]
+    [InlineData(1, 0, 500)]
+    [InlineData(2, 1, 850)]
+    [InlineData(2, 0, 850)]
+    public void VehiclesArePutBackClearOfOthers(int index, int otherIndex, float distance)
+    {
+        using var demo = Create(out var camera);
+        demo.SwitchTo(index, camera);
+        var vehicle = demo.ActiveVehicle;
+        var other = demo.Vehicles[otherIndex];
+        var reach = vehicle.WheelBase + other.WheelBase;
+        var farthest = 0f;
+        for (var offset = -2 * reach; offset <= 2 * reach; offset += reach * 0.2f)
+        {
+            other.Place(vehicle.Course.GetPose(distance, other.RideHeight * 1.2f));
+            var fastest = 0f;
+            var failure = TryPutBack(demo, camera, distance + offset, ref fastest, () =>
+            {
+                var (min, max) = GetBounds(demo, vehicle);
+                var (otherMin, otherMax) = GetBounds(demo, other);
+                Assert.False(min.X < otherMax.X && max.X > otherMin.X && min.Z < otherMax.Z && max.Z > otherMin.Z, $"{vehicle.Name} at {offset} from {other.Name} overlaps it.");
+                var course = vehicle.Course;
+                var moved = MathF.IEEERemainder(course.FindDistance(vehicle.Body.Pose.Position, 0, course.Length, 1) - distance - offset, course.Length);
+                Assert.InRange(moved, -2, 4 * reach);
+                farthest = MathF.Max(farthest, moved);
+            });
+            //From farther behind, the vehicle may drive up to the other one, but then it must get past it.
+            if (offset > -reach)
+                Assert.True(failure == null, failure);
+        }
+        output.WriteLine($"{vehicle.Name} moved on by up to {farthest:0.0} because of {other.Name}");
+    }
+
+    /// <summary>
+    /// A vehicle that drives into a parked one gets past it with the first recovery instead of getting stuck behind it over and over.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 1, 120)]
+    [InlineData(1, 2, 500)]
+    public void TourGetsPastAParkedVehicle(int index, int otherIndex, float distance)
+    {
+        using var demo = Create(out var camera);
+        demo.SwitchTo(index, camera);
+        var vehicle = demo.ActiveVehicle;
+        var other = demo.Vehicles[otherIndex];
+        other.Place(vehicle.Course.GetPose(distance, other.RideHeight * 1.2f));
+        vehicle.Place(vehicle.Course.GetPose(distance - 3 * (vehicle.WheelBase + other.WheelBase), vehicle.RideHeight * 1.2f));
+        demo.StartTour();
+        float time = 0, position = 0;
+        for (; time < 40 && position < 2 * other.WheelBase; time += Dt)
+        {
+            demo.Update(null, camera, null, Dt);
+            position = MathF.IEEERemainder(vehicle.Course.FindDistance(vehicle.Body.Pose.Position, 0, vehicle.Course.Length, 1) - distance, vehicle.Course.Length);
+        }
+        output.WriteLine($"{vehicle.Name} passed {other.Name} after {time:0.0} s with {demo.RecoveryCount} recoveries");
+        Assert.True(position >= 2 * other.WheelBase);
+        Assert.InRange(demo.RecoveryCount, 0, 2);
     }
 
     /// <summary>
