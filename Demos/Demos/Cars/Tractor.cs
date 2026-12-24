@@ -34,6 +34,15 @@ public struct Tractor
     public ConstraintHandle Engine;
     public ConstraintHandle Differential;
 
+    /// <summary>
+    /// Units per meter.
+    /// </summary>
+    public float Scale;
+    /// <summary>
+    /// Factor for all torques that comes from the scale and the mass.
+    /// </summary>
+    public float TorqueScale;
+
     AngularHinge wheelHinge;
     float leftTurn, rightTurn;
 
@@ -43,7 +52,7 @@ public struct Tractor
     static readonly Vector3 wheelAxis = new(0, -1, 0);
     static readonly Vector3 driveshaftAxis = new(0, 0, 1);
 
-    static TypedIndex CreateFrame(Simulation simulation, BufferPool pool)
+    static TypedIndex CreateFrame(Simulation simulation, BufferPool pool, float scale)
     {
         Span<(Vector3 Size, Vector3 Position)> boxes = stackalloc (Vector3, Vector3)[]
         {
@@ -59,32 +68,40 @@ public struct Tractor
         };
         pool.Take<CompoundChild>(boxes.Length + 2, out var children);
         for (int i = 0; i < boxes.Length; ++i)
-            children[i] = new CompoundChild(boxes[i].Position, simulation.Shapes.Add(new Box(boxes[i].Size.X, boxes[i].Size.Y, boxes[i].Size.Z)));
-        children[boxes.Length] = new CompoundChild(new Vector3(0.18f, 0.85f, 1.1f), simulation.Shapes.Add(new Cylinder(0.04f, 0.5f))); //exhaust
-        children[boxes.Length + 1] = new CompoundChild(new RigidPose(new Vector3(0, 0.75f, 0.1f), QuaternionEx.CreateFromAxisAngle(Vector3.UnitX, -0.6f)), simulation.Shapes.Add(new Cylinder(0.17f, 0.03f))); //steering wheel
+            children[i] = new CompoundChild(boxes[i].Position * scale, simulation.Shapes.Add(new Box(boxes[i].Size.X * scale, boxes[i].Size.Y * scale, boxes[i].Size.Z * scale)));
+        children[boxes.Length] = new CompoundChild(new Vector3(0.18f, 0.85f, 1.1f) * scale, simulation.Shapes.Add(new Cylinder(0.04f * scale, 0.5f * scale))); //exhaust
+        children[boxes.Length + 1] = new CompoundChild(new RigidPose(new Vector3(0, 0.75f, 0.1f) * scale, QuaternionEx.CreateFromAxisAngle(Vector3.UnitX, -0.6f)), simulation.Shapes.Add(new Cylinder(0.17f * scale, 0.03f * scale))); //steering wheel
         return simulation.Shapes.Add(new Compound(children));
     }
 
-    public static Tractor Create(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, in RigidPose pose)
+    /// <summary>
+    /// Adds a tractor to the simulation.
+    /// </summary>
+    /// <param name="scale">Units per meter, for scenes that don't use meters.</param>
+    /// <param name="massScale">Factor for the mass of all parts. With 1, the frame has 10 units of mass.</param>
+    public static Tractor Create(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, in RigidPose pose, float scale = 1, float massScale = 1)
     {
         Tractor tractor = default;
+        tractor.Scale = scale;
+        tractor.TorqueScale = massScale * scale * scale;
+        var differentialOffset = Tractor.differentialOffset * scale;
         //The weight sits low between the axles, whatever the shape of the frame.
-        tractor.Body = simulation.Bodies.Add(BodyDescription.CreateDynamic(pose, new Box(1.2f, 0.6f, 3).ComputeInertia(10), new(CreateFrame(simulation, pool), 0.5f), 0.01f));
+        tractor.Body = simulation.Bodies.Add(BodyDescription.CreateDynamic(pose, new Box(1.2f * scale, 0.6f * scale, 3 * scale).ComputeInertia(10 * massScale), new(CreateFrame(simulation, pool, scale), 0.5f * scale), 0.01f));
         ref var bodyProperties = ref properties.Allocate(tractor.Body);
         bodyProperties = new CarBodyProperties { Friction = 0.5f, Filter = new SubgroupCollisionFilter(tractor.Body.Value, 0) };
         tractor.wheelHinge = new AngularHinge { LocalHingeAxisA = -Vector3.UnitX, LocalHingeAxisB = Vector3.UnitY, SpringSettings = new SpringSettings(30, 1) };
 
-        var rearShape = new Cylinder(RearRadius, 0.4f);
-        var frontShape = new Cylinder(FrontRadius, 0.2f);
+        var rearShape = new Cylinder(RearRadius * scale, 0.4f * scale);
+        var frontShape = new Cylinder(FrontRadius * scale, 0.2f * scale);
         var rearIndex = simulation.Shapes.Add(rearShape);
         var frontIndex = simulation.Shapes.Add(frontShape);
-        const float suspensionLength = 0.25f;
+        var suspensionLength = 0.25f * scale;
         WheelHandles AddWheel(in RigidPose pose, TypedIndex shape, BodyInertia inertia, Vector3 center, ref SubgroupCollisionFilter bodyFilter) =>
             SimpleCar.CreateWheel(simulation, properties, pose, shape, inertia, 1.5f, tractor.Body, ref bodyFilter,
                 center + new Vector3(0, suspensionLength, 0), -Vector3.UnitY, suspensionLength, tractor.wheelHinge, new SpringSettings(10, 1), QuaternionEx.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * 0.5f));
-        const float rearX = 0.85f, frontX = 0.65f, frontY = FrontRadius - RideHeight, frontZ = 1.3f;
-        var rearInertia = rearShape.ComputeInertia(1);
-        var frontInertia = frontShape.ComputeInertia(0.3f);
+        float rearX = 0.85f * scale, frontX = 0.65f * scale, frontY = (FrontRadius - RideHeight) * scale, frontZ = 1.3f * scale;
+        var rearInertia = rearShape.ComputeInertia(massScale);
+        var frontInertia = frontShape.ComputeInertia(0.3f * massScale);
         tractor.BackLeftWheel = AddWheel(pose, rearIndex, rearInertia, differentialOffset + new Vector3(rearX, 0, 0), ref bodyProperties.Filter);
         tractor.BackRightWheel = AddWheel(pose, rearIndex, rearInertia, differentialOffset - new Vector3(rearX, 0, 0), ref bodyProperties.Filter);
         tractor.FrontLeftWheel = AddWheel(pose, frontIndex, frontInertia, new Vector3(frontX, frontY, frontZ), ref bodyProperties.Filter);
@@ -92,7 +109,7 @@ public struct Tractor
 
         //The driveshaft can't collide with anything. Its inertia stands in for everything that turns with it: engine, shaft and ring gear.
         RigidPose.Transform(differentialOffset, pose, out var driveshaftPosition);
-        tractor.Driveshaft = simulation.Bodies.Add(BodyDescription.CreateDynamic(new RigidPose(driveshaftPosition, pose.Orientation), new Sphere(0.15f).ComputeInertia(0.5f), default, 0.01f));
+        tractor.Driveshaft = simulation.Bodies.Add(BodyDescription.CreateDynamic(new RigidPose(driveshaftPosition, pose.Orientation), new Sphere(0.15f * scale).ComputeInertia(0.5f * massScale), default, 0.01f));
         simulation.Solver.Add(tractor.Body, tractor.Driveshaft, new Hinge
         {
             LocalOffsetA = differentialOffset,
@@ -112,11 +129,11 @@ public struct Tractor
     }
 
     /// <summary>
-    /// Sets the driveshaft speed that the engine tries to reach and the torque that it can use to get there.
+    /// Sets the driveshaft speed that the engine tries to reach and the torque that it can use to get there. The torque is that of a tractor without any scale.
     /// </summary>
     public readonly void SetEngine(Simulation simulation, float targetSpeed, float maximumTorque)
     {
-        simulation.Solver.ApplyDescription(Engine, CreateEngineDescription(targetSpeed, maximumTorque));
+        simulation.Solver.ApplyDescription(Engine, CreateEngineDescription(targetSpeed, maximumTorque * TorqueScale));
     }
 
     /// <summary>
@@ -136,7 +153,7 @@ public struct Tractor
     public readonly void SetLock(Simulation simulation, float preload, float bias)
     {
         simulation.Solver.GetDescription(Differential, out Differential description);
-        description.LockPreload = preload;
+        description.LockPreload = MathF.Min(float.MaxValue, preload * TorqueScale);
         description.LockBias = bias;
         simulation.Solver.ApplyDescription(Differential, description);
     }
@@ -150,32 +167,77 @@ public struct Tractor
         return Vector3.Dot(body.Velocity.Angular - simulation.Bodies[Body].Velocity.Angular, QuaternionEx.Transform(wheelAxis, body.Pose.Orientation));
     }
 
-    readonly void AccumulateTurn(Simulation simulation, BodyHandle wheel, ref float turn)
+    static void AccumulateTurn(in RigidPose body, in RigidPose wheel, ref float turn)
     {
         //The wheel's local X axis points up in the body's space when the turn is zero.
-        var worldDirection = QuaternionEx.Transform(Vector3.UnitX, simulation.Bodies[wheel].Pose.Orientation);
-        var direction = QuaternionEx.Transform(worldDirection, QuaternionEx.Conjugate(simulation.Bodies[Body].Pose.Orientation));
+        var worldDirection = QuaternionEx.Transform(Vector3.UnitX, wheel.Orientation);
+        var direction = QuaternionEx.Transform(worldDirection, QuaternionEx.Conjugate(body.Orientation));
         turn += MathF.IEEERemainder(MathF.Atan2(direction.Z, direction.Y) - turn, MathF.Tau);
     }
 
     /// <summary>
     /// Follows the rotation of the rear wheels. Call it once per frame: the drawn cage turns by the average of both wheels, so full turns have to be counted.
     /// </summary>
-    public void UpdateGears(Simulation simulation)
+    public void UpdateGears(Simulation simulation) => UpdateGears(handle => simulation.Bodies[handle].Pose);
+
+    /// <summary>
+    /// Follows the rotation of the rear wheels, given the poses at which the bodies are drawn.
+    /// </summary>
+    public void UpdateGears(Func<BodyHandle, RigidPose> getPose)
     {
-        AccumulateTurn(simulation, BackLeftWheel.Wheel, ref leftTurn);
-        AccumulateTurn(simulation, BackRightWheel.Wheel, ref rightTurn);
+        var body = getPose(Body);
+        AccumulateTurn(body, getPose(BackLeftWheel.Wheel), ref leftTurn);
+        AccumulateTurn(body, getPose(BackRightWheel.Wheel), ref rightTurn);
     }
 
     /// <summary>
     /// Draws the driveshaft, the half shafts and the gears of the differential.
     /// </summary>
-    public readonly void DrawGears(Simulation simulation, Renderer renderer, DifferentialGears gears)
+    public readonly void DrawGears(Simulation simulation, Renderer renderer, DifferentialGears gears) => DrawGears(simulation, renderer, gears, handle => simulation.Bodies[handle].Pose);
+
+    /// <summary>
+    /// Center of the differential in the space of the body.
+    /// </summary>
+    public readonly Vector3 DifferentialCenter => differentialOffset * Scale;
+
+    /// <summary>
+    /// Draws the driveshaft, the half shafts and the gears of the differential, given the poses at which the bodies are drawn.
+    /// </summary>
+    public readonly void DrawGears(Simulation simulation, Renderer renderer, DifferentialGears gears, Func<BodyHandle, RigidPose> getPose)
     {
-        RigidPose.MultiplyWithoutOverlap(new RigidPose(differentialOffset), simulation.Bodies[Body].Pose, out var center);
+        RigidPose.MultiplyWithoutOverlap(new RigidPose(DifferentialCenter), getPose(Body), out var center);
         //The pinion follows the driveshaft's own body, so it would visibly slip on the ring gear if the constraint did.
-        var worldDirection = QuaternionEx.Transform(Vector3.UnitX, simulation.Bodies[Driveshaft].Pose.Orientation);
+        var worldDirection = QuaternionEx.Transform(Vector3.UnitX, getPose(Driveshaft).Orientation);
         var direction = QuaternionEx.Transform(worldDirection, QuaternionEx.Conjugate(center.Orientation));
-        gears.Draw(renderer, simulation.Shapes, center, leftTurn, rightTurn, MathF.Atan2(direction.Y, direction.X));
+        gears.Draw(renderer, simulation.Shapes, center, leftTurn, rightTurn, MathF.Atan2(direction.Y, direction.X), Scale);
+    }
+
+    /// <summary>
+    /// Rear left, rear right, front left, front right.
+    /// </summary>
+    public readonly BodyHandle GetWheel(int index) => index switch { 0 => BackLeftWheel.Wheel, 1 => BackRightWheel.Wheel, 2 => FrontLeftWheel.Wheel, _ => FrontRightWheel.Wheel };
+
+    /// <summary>
+    /// Creates the soft tire for a wheel. See <see cref="GetWheel"/> for the index.
+    /// </summary>
+    public readonly TireDescription CreateTireDescription(int wheel)
+    {
+        var radius = wheel < 2 ? RearRadius : FrontRadius;
+        //Loads are those of the standing tractor. The soft tires of a slow vehicle are compressed by about 7% of their radius.
+        var tire = TireDescription.Create(radius, wheel < 2 ? 0.4f : 0.2f, wheel < 2 ? 40 : 26, radius * 0.07f);
+        tire.DampingTime *= 2;
+        //Big wheels with little load would stretch very far before they grip.
+        tire.RelaxationLength = 0.3f;
+        return tire.Rescale(Scale, TorqueScale / (Scale * Scale));
+    }
+
+    /// <summary>
+    /// Adds friction to the bearings of the front wheels. Without it, a front wheel that hangs in the air would spin for minutes and keep the tractor awake.
+    /// </summary>
+    public readonly void AddBearingFriction(Simulation simulation)
+    {
+        var bearing = new AngularAxisMotor { LocalAxisA = Vector3.UnitY, Settings = new MotorSettings(0.02f * TorqueScale, 1e-4f) };
+        simulation.Solver.ApplyDescription(FrontLeftWheel.Motor, bearing);
+        simulation.Solver.ApplyDescription(FrontRightWheel.Motor, bearing);
     }
 }

@@ -81,17 +81,18 @@ public sealed class PaintedMesh
             }
         });
 
-        public PaintedMesh Build(BufferPool pool) => new(Painted, pool);
+        /// <param name="lineSpacing">Lines to stay away from: 1 for all of them, 5 for only the wide ones. Large parts consist of far fewer blocks with 5, and the narrow lines are hardly visible on them.</param>
+        public PaintedMesh Build(BufferPool pool, int lineSpacing = 1) => new(Painted, pool, lineSpacing);
     }
 
     readonly List<(Mesh Mesh, Vector3 Origin, Vector3 Color)> blocks = new();
 
-    PaintedMesh(List<(Triangle Triangle, Vector3 Color)> painted, BufferPool pool)
+    PaintedMesh(List<(Triangle Triangle, Vector3 Color)> painted, BufferPool pool, int lineSpacing)
     {
         //A triangle no larger than this that starts in a cell can't leave the space between two lines.
-        const float cellSize = 0.44f;
+        var cellSize = 0.44f * lineSpacing;
         //The line at zero is the widest.
-        const float margin = 0.06f;
+        var margin = 0.06f * lineSpacing;
         var cells = new Dictionary<(int, int, int, Vector3), List<Triangle>>();
         var pending = new Stack<(Triangle Triangle, Vector3 Color)>(painted);
         while (pending.TryPop(out var item))

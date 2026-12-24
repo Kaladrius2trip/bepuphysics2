@@ -183,7 +183,12 @@ public abstract class RcCarBase
     /// <summary>
     /// Mass that a force between two points of two bodies has to move along its direction. Bepu's springs are relative to it.
     /// </summary>
-    protected float GetEffectiveMass(BodyHandle a, BodyHandle b, Vector3 worldA, Vector3 worldB, Vector3 direction)
+    protected float GetEffectiveMass(BodyHandle a, BodyHandle b, Vector3 worldA, Vector3 worldB, Vector3 direction) => GetEffectiveMass(simulation, a, b, worldA, worldB, direction);
+
+    /// <summary>
+    /// Mass that a force between two points of two bodies has to move along its direction.
+    /// </summary>
+    public static float GetEffectiveMass(Simulation simulation, BodyHandle a, BodyHandle b, Vector3 worldA, Vector3 worldB, Vector3 direction)
     {
         float GetInverse(BodyHandle handle, Vector3 position)
         {

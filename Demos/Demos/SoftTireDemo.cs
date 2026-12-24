@@ -129,24 +129,13 @@ public class SoftTireDemo : Demo
 
         tractor = Tractor.Create(Simulation, BufferPool, properties, startPose);
         gears = new DifferentialGears(BufferPool);
-        wheels[0] = tractor.BackLeftWheel.Wheel;
-        wheels[1] = tractor.BackRightWheel.Wheel;
-        wheels[2] = tractor.FrontLeftWheel.Wheel;
-        wheels[3] = tractor.FrontRightWheel.Wheel;
         for (int i = 0; i < wheels.Length; ++i)
         {
+            wheels[i] = tractor.GetWheel(i);
             properties[wheels[i]].Friction = 1;
-            var shape = Simulation.Shapes.GetShape<Cylinder>(Simulation.Bodies[wheels[i]].Collidable.Shape.Index);
-            //Loads are those of the standing tractor. The soft tires of a slow vehicle are compressed by about 7% of their radius.
-            tireDescriptions[i] = TireDescription.Create(shape.Radius, shape.Length, i < 2 ? 40 : 26, shape.Radius * 0.07f);
-            tireDescriptions[i].DampingTime *= 2;
-            //Big wheels with little load would stretch very far before they grip.
-            tireDescriptions[i].RelaxationLength = 0.3f;
+            tireDescriptions[i] = tractor.CreateTireDescription(i);
         }
-        //Friction in the bearings. Without it, a front wheel that hangs in the air would spin for minutes and keep the tractor awake.
-        var bearing = new AngularAxisMotor { LocalAxisA = Vector3.UnitY, Settings = new MotorSettings(0.02f, 1e-4f) };
-        Simulation.Solver.ApplyDescription(tractor.FrontLeftWheel.Motor, bearing);
-        Simulation.Solver.ApplyDescription(tractor.FrontRightWheel.Motor, bearing);
+        tractor.AddBearingFriction(Simulation);
         SetSoft(true);
         foreach (var body in TractorBodies)
             tractorPoses.Add((body, Simulation.Bodies[body].Pose));

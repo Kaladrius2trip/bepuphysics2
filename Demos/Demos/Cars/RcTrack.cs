@@ -5,6 +5,7 @@ using BepuPhysics;
 using BepuPhysics.Collidables;
 using BepuUtilities;
 using BepuUtilities.Memory;
+using DemoRenderer;
 
 namespace Demos.Demos.Cars;
 
@@ -60,7 +61,7 @@ public sealed class RcTrack
     /// Flat ground around the dunes.
     /// </summary>
     public StaticHandle Plain { get; }
-    const float PlainHeight = -0.6f;
+    public const float PlainHeight = -0.6f;
 
     static float SmoothStep(float x)
     {
@@ -252,4 +253,19 @@ public sealed class RcTrack
     }
 
     public Vector3 RampPosition { get; }
+
+    public void Draw(Renderer renderer, Simulation simulation)
+    {
+        void DrawStatic(StaticHandle handle, Vector3 color)
+        {
+            var reference = simulation.Statics[handle];
+            renderer.Shapes.AddShape(simulation.Shapes, reference.Shape, reference.Pose, color);
+        }
+        var sand = new Vector3(0.6f, 0.44f, 0.27f);
+        DrawStatic(Sand, sand);
+        DrawStatic(Plain, sand);
+        DrawStatic(Ramp, new Vector3(0.32f, 0.08f, 0.05f));
+        foreach (var slab in Slabs)
+            DrawStatic(slab.Handle, slab.Color);
+    }
 }

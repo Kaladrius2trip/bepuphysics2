@@ -143,4 +143,27 @@ public struct TireDescription
         tire.RimStiffness = 20 * load / deflection;
         return tire;
     }
+
+    /// <summary>
+    /// Converts a tire that is described in meters to a scene with another unit of length, and to another mass of the vehicle.
+    /// </summary>
+    /// <param name="length">Units per meter.</param>
+    /// <param name="mass">Factor for the mass, and so for all forces.</param>
+    public readonly TireDescription Rescale(float length, float mass)
+    {
+        var tire = this;
+        tire.Radius *= length;
+        tire.Width *= length;
+        tire.RimRadius *= length;
+        tire.RimRecess *= length;
+        tire.Crown *= length;
+        tire.SlidingSpeed *= length;
+        tire.RelaxationLength *= length;
+        //The acceleration of gravity has the unit of length too, so forces grow with it.
+        tire.ReferenceLoad *= mass * length;
+        tire.TreadStiffness *= mass / (length * length);
+        tire.SidewallStiffness *= mass / (length * length);
+        tire.RimStiffness *= mass;
+        return tire;
+    }
 }
