@@ -7,6 +7,7 @@ using BepuPhysics.Constraints;
 using BepuUtilities;
 using BepuUtilities.Memory;
 using Demos;
+using Demos.Demos;
 using Xunit;
 using Xunit.Abstractions;
 using static DemoTests.ShaftRig;

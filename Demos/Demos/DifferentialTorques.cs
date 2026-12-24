@@ -2,7 +2,7 @@ using BepuPhysics;
 using BepuPhysics.Constraints;
 using BepuUtilities;
 
-namespace DemoTests;
+namespace Demos.Demos;
 
 /// <summary>
 /// Torques that a <see cref="Differential"/> or a <see cref="DifferentialMotor"/> applied during the last substep.
