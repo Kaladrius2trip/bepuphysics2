@@ -1,0 +1,1159 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuPhysics.CollisionDetection;
+using BepuPhysics.Constraints;
+using BepuPhysics.Trees;
+using BepuUtilities;
+using BepuUtilities.Memory;
+
+namespace Demos.Demos.Cars;
+
+/// <summary>
+/// Forces between a tire and one surface during the last substep.
+/// </summary>
+public struct TirePatchForces
+{
+    public CollidableReference Other;
+    /// <summary>
+    /// Offset from the center of the wheel to the center of pressure.
+    /// </summary>
+    public Vector3 Offset;
+    public Vector3 NormalDirection;
+    public Vector3 LongitudinalDirection;
+    public float Normal;
+    public float Longitudinal;
+    public float Lateral;
+    /// <summary>
+    /// Self aligning torque about the normal, including friction against turning in place.
+    /// </summary>
+    public float Aligning;
+    /// <summary>
+    /// Speed of the rubber over the surface along <see cref="LongitudinalDirection"/>. Zero if the wheel rolls freely.
+    /// </summary>
+    public float LongitudinalSlipSpeed;
+    /// <summary>
+    /// Speed of the rubber over the surface across <see cref="LongitudinalDirection"/>. Zero if the wheel moves where it points.
+    /// </summary>
+    public float LateralSlipSpeed;
+    /// <summary>
+    /// Speed at which the wheel's spin moves the tread through the patch.
+    /// </summary>
+    public float RollingSpeed;
+    /// <summary>
+    /// How much of the available grip is used: 0 for none, 1 if the whole patch slides.
+    /// </summary>
+    public float GripUse;
+
+    public readonly Vector3 Force => NormalDirection * Normal + LongitudinalDirection * Longitudinal + Vector3.Cross(NormalDirection, LongitudinalDirection) * Lateral;
+}
+
+/// <summary>
+/// Makes the cylinders of registered wheels behave like soft tires.
+/// </summary>
+/// <remarks>
+/// <para>The regular collision detection finds everything that overlaps the volume of the wheel, in any direction. The volume is divided into columns of rubber: across the tread they run
+/// along the radius, on the sidewalls along the axle. How far a surface reaches into each column gives a pressure, and columns that are pushed in a similar direction by the same
+/// object form a patch. Every patch is one <see cref="TireContact"/> or <see cref="TireContactOneBody"/>, which replaces the regular contact constraint.</para>
+/// <para>Contact points of the regular collision detection get columns of their own, so objects that fit between the columns still can't enter the tire.
+/// This holds for things that are at least about 1 cm thick on a wheel of ordinary size; a needle can slip through under a heavy load.</para>
+/// <para>The narrow phase callbacks must pass contacts to <see cref="TryReport{TManifold}"/> and must not create a constraint when it returns true.
+/// Unregister a wheel with <see cref="Remove"/> before removing its body.</para>
+/// </remarks>
+public sealed unsafe class Tires : IDisposable
+{
+    const int MaximumPatchesPerPair = 4;
+
+    [InlineArray(4)]
+    struct Offsets
+    {
+        Vector3 first;
+    }
+
+    struct Report
+    {
+        public int Tire;
+        public CollidableReference Other;
+        public float Friction;
+        public int Count;
+        //Relative to collidable A of the pair, which can be either of the two.
+        public Offsets Contacts;
+        public Offsets Normals;
+        public Vector4 Depths;
+        public bool WheelIsA;
+    }
+
+    struct ReportComparer : IComparer<Report>
+    {
+        public readonly int Compare(Report x, Report y)
+        {
+            var tire = x.Tire.CompareTo(y.Tire);
+            return tire != 0 ? tire : x.Other.Packed.CompareTo(y.Other.Packed);
+        }
+    }
+
+    struct Patch
+    {
+        public ConstraintHandle Constraint;
+        public CollidableReference Other;
+        public Vector3 Normal;
+        /// <summary>
+        /// Center of pressure in the space of the other object.
+        /// </summary>
+        public Vector3 Anchor;
+    }
+
+    struct MeasuredPatch
+    {
+        public CollidableReference Other;
+        public Vector3 OffsetB;
+        public TirePatch Patch;
+        public Vector3 Anchor;
+        public bool Used;
+    }
+
+    sealed class Tire
+    {
+        public BodyHandle Wheel;
+        public TireDescription Description;
+        public readonly List<Patch> Patches = new();
+        public readonly List<MeasuredPatch> Measured = new();
+        public int ReportStart, ReportCount;
+        public float[] CellPressures;
+        //Whether the wheel slept before the collision detection of this timestep, which doesn't look for pairs of sleeping things.
+        public bool WasAsleep;
+    }
+
+    /// <summary>
+    /// A column of rubber that something reaches into, or is about to.
+    /// </summary>
+    struct Cell
+    {
+        public Vector3 Offset;
+        public Vector3 Normal;
+        /// <summary>
+        /// Increase of the compression per unit of motion against the normal.
+        /// </summary>
+        public float Scale;
+        public float Weight;
+        public float Depth;
+        public float RimDepth;
+        public float Area;
+        public float Stiffness;
+        public int Index;
+        public int Group;
+    }
+
+    struct Hit
+    {
+        public float Depth;
+        public Vector3 Offset;
+        public Vector3 Normal;
+        /// <summary>
+        /// 1 if the column stands on the surface, 0 if it only grazes it.
+        /// </summary>
+        public float Weight;
+    }
+
+    struct ClosestHit : IShapeRayHitHandler
+    {
+        public float T;
+        public Vector3 Normal;
+        public readonly bool AllowTest(int childIndex) => true;
+        public void OnRayHit(in RayData ray, ref float maximumT, float t, Vector3 normal, int childIndex)
+        {
+            //A column that begins inside of an object says nothing about where its surface is; columns in the other directions do.
+            if (t > 0 && t < T)
+            {
+                T = t;
+                Normal = normal;
+                maximumT = t;
+            }
+        }
+    }
+
+    sealed class Worker
+    {
+        public readonly List<Report> Reports = new();
+        public readonly List<Cell> Cells = new();
+        public Hit[] Hits = Array.Empty<Hit>();
+    }
+
+    readonly Simulation simulation;
+    readonly List<Tire> tires = new();
+    readonly Stack<int> freeIndices = new();
+    int[] bodyToTire = Array.Empty<int>();
+    Worker[] workers = { new() };
+    readonly List<Report> reports = new();
+    readonly List<int> activeTires = new();
+    float timestepDuration;
+    IThreadDispatcher dispatcher;
+    int nextJob;
+    readonly Action<int> measureWorker;
+
+    /// <summary>
+    /// Whether to keep the pressure of every cell for <see cref="GetCellPressures"/>.
+    /// </summary>
+    public bool RecordPressures;
+
+    public Tires(Simulation simulation)
+    {
+        this.simulation = simulation;
+        measureWorker = MeasureWorker;
+        simulation.Timestepper.BeforeCollisionDetection += Prepare;
+        simulation.Timestepper.CollisionsDetected += Update;
+    }
+
+    public void Dispose()
+    {
+        simulation.Timestepper.BeforeCollisionDetection -= Prepare;
+        simulation.Timestepper.CollisionsDetected -= Update;
+    }
+
+    /// <summary>
+    /// Turns a wheel into a soft tire. Its shape must be a cylinder, whose local Y axis is the axle.
+    /// </summary>
+    public void Add(BodyHandle wheel, in TireDescription description)
+    {
+        if (wheel.Value >= bodyToTire.Length)
+        {
+            var oldLength = bodyToTire.Length;
+            Array.Resize(ref bodyToTire, Math.Max(wheel.Value + 1, oldLength * 2));
+            Array.Fill(bodyToTire, -1, oldLength, bodyToTire.Length - oldLength);
+        }
+        if (bodyToTire[wheel.Value] >= 0)
+            throw new ArgumentException("The wheel already has a tire.");
+        var tire = new Tire { Wheel = wheel, Description = description, CellPressures = new float[CellCount(description)] };
+        if (freeIndices.TryPop(out var index))
+            tires[index] = tire;
+        else
+        {
+            index = tires.Count;
+            tires.Add(tire);
+        }
+        bodyToTire[wheel.Value] = index;
+    }
+
+    /// <summary>
+    /// Makes a wheel rigid again.
+    /// </summary>
+    public void Remove(BodyHandle wheel)
+    {
+        var index = bodyToTire[wheel.Value];
+        var tire = tires[index];
+        foreach (var patch in tire.Patches)
+        {
+            if (Exists(tire, patch))
+                simulation.Solver.Remove(patch.Constraint);
+        }
+        bodyToTire[wheel.Value] = -1;
+        tires[index] = null;
+        freeIndices.Push(index);
+    }
+
+    Tire Get(BodyHandle wheel) => tires[bodyToTire[wheel.Value]];
+
+    public TireDescription GetDescription(BodyHandle wheel) => Get(wheel).Description;
+
+    /// <summary>
+    /// Changes the rubber of a tire. The numbers of cells can't change.
+    /// </summary>
+    public void SetDescription(BodyHandle wheel, in TireDescription description)
+    {
+        var tire = Get(wheel);
+        if (CellCount(description) != tire.CellPressures.Length)
+            throw new ArgumentException("The numbers of cells can't change.");
+        tire.Description = description;
+    }
+
+    static int CellCount(in TireDescription tire) => tire.Sectors * (tire.Lanes + 2 * tire.Rings);
+
+    /// <summary>
+    /// Gets the pressures of the last timestep, if <see cref="RecordPressures"/> is set. For each sector, there is a value per lane from -Y to +Y,
+    /// then a value per ring of the sidewall at -Y from the axle outward, then the same for +Y.
+    /// </summary>
+    public ReadOnlySpan<float> GetCellPressures(BodyHandle wheel) => Get(wheel).CellPressures;
+
+    /// <summary>
+    /// Direction from the axle to the middle of a sector.
+    /// </summary>
+    public static Vector3 GetSectorDirection(in TireDescription tire, Vector3 axis, int sector)
+    {
+        GetGridBasis(axis, out var x, out var y);
+        var (sin, cos) = MathF.SinCos((sector + 0.5f) * MathF.Tau / tire.Sectors);
+        return x * cos + y * sin;
+    }
+
+    //The grid turns with the axle, but not with the wheel's spin. A rolling wheel on flat ground therefore always uses the same columns, and rolling can't cause any noise.
+    static void GetGridBasis(Vector3 axis, out Vector3 x, out Vector3 y)
+    {
+        var reference = MathF.Abs(axis.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX;
+        x = Vector3.Normalize(reference - axis * Vector3.Dot(axis, reference));
+        y = Vector3.Cross(axis, x);
+    }
+
+    struct ImpulseCollector : IForEach<float>
+    {
+        public Vector4 First;
+        int index;
+        public void LoopBody(float impulse)
+        {
+            if (index < 4)
+                First[index] = impulse;
+            ++index;
+        }
+    }
+
+    /// <summary>
+    /// Reads the forces of all patches of a tire.
+    /// </summary>
+    /// <param name="wheel">Wheel to read.</param>
+    /// <param name="substepDuration">Duration of a substep: the timestep divided by the number of substeps.</param>
+    /// <param name="forces">List to append the forces to.</param>
+    public void GetForces(BodyHandle wheel, float substepDuration, List<TirePatchForces> forces)
+    {
+        var tire = Get(wheel);
+        foreach (var state in tire.Patches)
+        {
+            if (!Exists(tire, state))
+                continue;
+            ReadPatch(state, out var patch);
+            var collector = new ImpulseCollector();
+            simulation.Solver.EnumerateAccumulatedImpulses(state.Constraint, ref collector);
+            var values = collector.First / substepDuration;
+            var wheelBody = simulation.Bodies[wheel];
+            var spin = wheelBody.Velocity.Angular;
+            var slip = wheelBody.Velocity.Linear + Vector3.Cross(spin, patch.Offset);
+            if (state.Other.Mobility != CollidableMobility.Static)
+            {
+                var other = simulation.Bodies[state.Other.BodyHandle];
+                slip -= other.Velocity.Linear + Vector3.Cross(other.Velocity.Angular, wheelBody.Pose.Position + patch.Offset - other.Pose.Position);
+                spin -= other.Velocity.Angular;
+            }
+            var loss = 1 / (1 + patch.LoadSensitivity * values.X);
+            var saturation = new Vector2(
+                patch.LongitudinalStiffness * patch.Deflection.X / MathF.Max(1e-5f, patch.LongitudinalFriction * loss),
+                patch.LateralStiffness * patch.Deflection.Y / MathF.Max(1e-5f, patch.LateralFriction * loss)) / patch.RelaxationLength;
+            forces.Add(new TirePatchForces
+            {
+                Other = state.Other,
+                Offset = patch.Offset,
+                NormalDirection = patch.Normal,
+                LongitudinalDirection = patch.Longitudinal,
+                Normal = values.X,
+                Longitudinal = values.Y,
+                Lateral = values.Z,
+                Aligning = values.W,
+                LongitudinalSlipSpeed = Vector3.Dot(slip, patch.Longitudinal),
+                LateralSlipSpeed = Vector3.Dot(slip, Vector3.Cross(patch.Normal, patch.Longitudinal)),
+                RollingSpeed = MathF.Abs(Vector3.Dot(spin, patch.Axis)) * patch.RollingRadius,
+                //The whole patch slides once the bristles are bent three times as far as the first of them can bear.
+                GripUse = MathF.Min(1, saturation.Length() / 3)
+            });
+        }
+    }
+
+    void ReadPatch(in Patch state, out TirePatch patch)
+    {
+        if (state.Other.Mobility == CollidableMobility.Static)
+        {
+            simulation.Solver.GetDescription(state.Constraint, out TireContactOneBody description);
+            patch = description.Patch;
+        }
+        else
+        {
+            simulation.Solver.GetDescription(state.Constraint, out TireContact description);
+            patch = description.Patch;
+        }
+    }
+
+    struct FirstBody : IForEach<int>
+    {
+        public int Reference;
+        int count;
+        public void LoopBody(int reference)
+        {
+            if (count++ == 0)
+                Reference = reference;
+        }
+    }
+
+    /// <summary>
+    /// Checks whether a patch still has its constraint. Removing a body also removes its constraints, and their handles can be used again.
+    /// </summary>
+    bool Exists(Tire tire, in Patch patch)
+    {
+        var solver = simulation.Solver;
+        if (!solver.ConstraintExists(patch.Constraint))
+            return false;
+        var expectedType = patch.Other.Mobility == CollidableMobility.Static ? TireContactOneBodyTypeProcessor.BatchTypeId : TireContactTypeProcessor.BatchTypeId;
+        if (solver.HandleToConstraint[patch.Constraint.Value].TypeId != expectedType)
+            return false;
+        var bodies = simulation.Bodies;
+        if (!bodies.BodyExists(tire.Wheel))
+            return false;
+        ref var constraints = ref bodies[tire.Wheel].Constraints;
+        for (int i = 0; i < constraints.Count; ++i)
+        {
+            if (constraints[i].ConnectingConstraintHandle == patch.Constraint)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Offers a contact manifold to the tires. Call this from <see cref="INarrowPhaseCallbacks.ConfigureContactManifold{TManifold}(int, CollidablePair, ref TManifold, out PairMaterialProperties)"/>.
+    /// </summary>
+    /// <param name="workerIndex">Index of the worker given to the callback.</param>
+    /// <param name="pair">Pair given to the callback.</param>
+    /// <param name="manifold">Manifold given to the callback.</param>
+    /// <param name="surfaceFriction">Multiplier for the friction of the tire: 1 for dry asphalt, less for slippery surfaces.</param>
+    /// <returns>True if a tire takes care of the pair, so that no contact constraint must be created.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryReport<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, float surfaceFriction) where TManifold : unmanaged, IContactManifold<TManifold>
+    {
+        var tireA = GetTireIndex(pair.A);
+        var tireB = GetTireIndex(pair.B);
+        if (tireA < 0 && tireB < 0)
+            return false;
+        //When two tires touch, one of them is treated as a rigid cylinder.
+        var wheelIsA = tireB < 0 || (tireA >= 0 && tireA < tireB);
+        if (manifold.Count == 0)
+            return true;
+        Report report = default;
+        report.Tire = wheelIsA ? tireA : tireB;
+        report.Other = wheelIsA ? pair.B : pair.A;
+        report.WheelIsA = wheelIsA;
+        report.Friction = surfaceFriction;
+        report.Count = Math.Min(4, manifold.Count);
+        for (int i = 0; i < report.Count; ++i)
+        {
+            manifold.GetContact(i, out var offset, out var normal, out var depth, out _);
+            report.Contacts[i] = offset;
+            report.Depths[i] = depth;
+            report.Normals[i] = wheelIsA ? normal : -normal;
+        }
+        workers[workerIndex].Reports.Add(report);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    int GetTireIndex(CollidableReference collidable)
+    {
+        if (collidable.Mobility == CollidableMobility.Static)
+            return -1;
+        var handle = collidable.BodyHandle.Value;
+        return handle < bodyToTire.Length ? bodyToTire[handle] : -1;
+    }
+
+    void Prepare(float dt, IThreadDispatcher threadDispatcher)
+    {
+        var count = threadDispatcher == null ? 1 : threadDispatcher.ThreadCount;
+        if (workers.Length < count)
+        {
+            var oldCount = workers.Length;
+            Array.Resize(ref workers, count);
+            for (int i = oldCount; i < count; ++i)
+                workers[i] = new Worker();
+        }
+        foreach (var tire in tires)
+        {
+            if (tire != null && simulation.Bodies.BodyExists(tire.Wheel))
+                tire.WasAsleep = !simulation.Bodies[tire.Wheel].Awake;
+        }
+    }
+
+    void Update(float dt, IThreadDispatcher threadDispatcher)
+    {
+        reports.Clear();
+        foreach (var worker in workers)
+        {
+            reports.AddRange(worker.Reports);
+            worker.Reports.Clear();
+        }
+        //Threads find pairs in a random order. Sorting makes the results repeatable.
+        reports.Sort(default(ReportComparer));
+
+        //The narrow phase wakes bodies up when it creates a constraint between them and something that is awake. It never gets to do that for a tire.
+        foreach (var report in reports)
+        {
+            var wheel = tires[report.Tire].Wheel;
+            if (!simulation.Bodies[wheel].Awake && Hits(report, dt))
+                simulation.Awakener.AwakenBody(wheel);
+        }
+
+        activeTires.Clear();
+        for (int i = 0; i < tires.Count; ++i)
+        {
+            var tire = tires[i];
+            //The constraints of a sleeping wheel keep holding it, and nothing about it can change.
+            if (tire == null || !simulation.Bodies.BodyExists(tire.Wheel) || !simulation.Bodies[tire.Wheel].Awake)
+                continue;
+            tire.ReportCount = 0;
+            tire.Measured.Clear();
+            activeTires.Add(i);
+        }
+        for (int i = 0; i < reports.Count; ++i)
+        {
+            var tire = tires[reports[i].Tire];
+            if (tire.ReportCount++ == 0)
+                tire.ReportStart = i;
+        }
+
+        timestepDuration = dt;
+        dispatcher = threadDispatcher;
+        nextJob = -1;
+        if (threadDispatcher != null && reports.Count > 4)
+            threadDispatcher.DispatchWorkers(measureWorker, Math.Min(threadDispatcher.ThreadCount, (reports.Count + 1) / 2));
+        else
+            MeasureWorker(0);
+        dispatcher = null;
+
+        //Forget all lost constraints first. New ones could get the same handles.
+        foreach (var index in activeTires)
+        {
+            var tire = tires[index];
+            for (int i = tire.Patches.Count - 1; i >= 0; --i)
+            {
+                if (!Exists(tire, tire.Patches[i]))
+                    tire.Patches.RemoveAt(i);
+            }
+        }
+        foreach (var index in activeTires)
+            UpdateConstraints(tires[index]);
+    }
+
+    /// <summary>
+    /// Checks whether something hits a sleeping wheel in this timestep. Contacts are also reported for things that only pass by.
+    /// </summary>
+    bool Hits(in Report report, float dt)
+    {
+        //Pairs always contain something that is awake, so this can't be a static.
+        var other = simulation.Bodies[report.Other.BodyHandle];
+        for (int i = 0; i < report.Count; ++i)
+        {
+            var offset = report.WheelIsA ? report.Contacts[i] + simulation.Bodies[tires[report.Tire].Wheel].Pose.Position - other.Pose.Position : report.Contacts[i];
+            var approach = Vector3.Dot(other.Velocity.Linear + Vector3.Cross(other.Velocity.Angular, offset), report.Normals[i]);
+            if (report.Depths[i] + MathF.Max(0, approach) * dt > 0)
+                return true;
+        }
+        return false;
+    }
+
+    void MeasureWorker(int workerIndex)
+    {
+        var pool = dispatcher == null ? simulation.BufferPool : dispatcher.WorkerPools[workerIndex];
+        int job;
+        while ((job = Interlocked.Increment(ref nextJob)) < activeTires.Count)
+        {
+            var tire = tires[activeTires[job]];
+            if (RecordPressures && !tire.WasAsleep)
+                Array.Clear(tire.CellPressures);
+            for (int i = 0; i < tire.ReportCount; ++i)
+                Measure(tire, reports[tire.ReportStart + i], workers[workerIndex], pool);
+            BalanceSpin(tire);
+        }
+    }
+
+    void Measure(Tire tire, in Report report, Worker worker, BufferPool pool)
+    {
+        var description = tire.Description;
+        var wheel = simulation.Bodies[tire.Wheel];
+        var center = wheel.Pose.Position;
+        QuaternionEx.TransformUnitY(wheel.Pose.Orientation, out var axis);
+        GetGridBasis(axis, out var gridX, out var gridY);
+
+        RigidPose otherPose;
+        TypedIndex shape;
+        Vector3 relativeVelocity = wheel.Velocity.Linear;
+        Vector3* minimum, maximum;
+        if (report.Other.Mobility == CollidableMobility.Static)
+        {
+            var other = simulation.Statics[report.Other.StaticHandle];
+            otherPose = other.Pose;
+            shape = other.Shape;
+            simulation.BroadPhase.GetStaticBoundsPointers(other.Static.BroadPhaseIndex, out minimum, out maximum);
+        }
+        else
+        {
+            var other = simulation.Bodies[report.Other.BodyHandle];
+            otherPose = other.Pose;
+            shape = other.Collidable.Shape;
+            relativeVelocity -= other.Velocity.Linear + Vector3.Cross(other.Velocity.Angular, center - otherPose.Position);
+            if (other.Awake)
+                simulation.BroadPhase.GetActiveBoundsPointers(other.Collidable.BroadPhaseIndex, out minimum, out maximum);
+            else
+                simulation.BroadPhase.GetStaticBoundsPointers(other.Collidable.BroadPhaseIndex, out minimum, out maximum);
+        }
+        var otherMinimum = *minimum - center;
+        var otherMaximum = *maximum - center;
+        var shapes = simulation.Shapes[shape.Type];
+        var shapeIndex = shape.Index;
+
+        //Look beyond the surface of the tire as far as the wheel could get in this timestep.
+        var reach = description.Radius * 0.02f + relativeVelocity.Length() * timestepDuration;
+        var halfWidth = description.Width * 0.5f;
+        var lanes = description.Lanes;
+        var rings = description.Rings;
+        var stride = lanes + 2 * rings;
+        var cellCount = CellCount(description);
+        if (worker.Hits.Length < cellCount)
+            worker.Hits = new Hit[cellCount];
+        var hits = worker.Hits;
+        var cells = worker.Cells;
+        cells.Clear();
+        var ringWidth = description.Radius / rings;
+        var laneWidth = description.Width / lanes;
+        var sectorAngle = MathF.Tau / description.Sectors;
+
+        bool Cast(Vector3 origin, Vector3 direction, float length, out Hit hit)
+        {
+            var ray = new RayData { Origin = center + origin, Direction = direction };
+            var handler = new ClosestHit { T = float.MaxValue };
+            var maximumT = length + reach;
+            shapes.RayTest(shapeIndex, otherPose, ray, ref maximumT, pool, ref handler);
+            hit.Weight = 0;
+            hit.Offset = origin + direction * handler.T;
+            hit.Normal = handler.Normal;
+            hit.Depth = length - handler.T;
+            if (handler.T == float.MaxValue)
+                return false;
+            var slope = Vector3.Dot(hit.Normal, direction);
+            if (slope > 0)
+            {
+                //Triangles and other shapes may report either side.
+                hit.Normal = -hit.Normal;
+                slope = -slope;
+            }
+            //A surface along the column does not compress it. The transition must be smooth: a wheel can rest at any angle, and would shake if a tiny turn changed the force by much.
+            hit.Weight = SmoothStep((-slope - 0.1f) / 0.25f);
+            return hit.Weight > 0;
+        }
+        //Something that reaches deep into the tire keeps the direction in which it entered.
+        float FavorKnownDirection(float depth, Vector3 normal, CollidableReference other)
+        {
+            var known = 0f;
+            foreach (ref readonly var patch in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Patches))
+            {
+                if (patch.Other.Packed == other.Packed)
+                    known = MathF.Max(known, SmoothStep((Vector3.Dot(patch.Normal, normal) - 0.7f) / 0.2f));
+            }
+            return depth * (1 - 0.75f * known);
+        }
+        float LaneRadius(float offset)
+        {
+            var relative = offset / halfWidth;
+            return description.Radius - description.Crown * relative * relative;
+        }
+        //The face of the rim lies behind the rubber around it.
+        float FaceDepth(float radius) => radius < description.RimRadius ? halfWidth - description.RimRecess : halfWidth;
+
+        //The regular contacts tell which parts of the tire to look at. The window is as wide as a patch that is compressed down to the rim.
+        Span<Vector3> contactDirections = stackalloc Vector3[4];
+        for (int i = 0; i < report.Count; ++i)
+        {
+            var offset = report.WheelIsA ? report.Contacts[i] : report.Contacts[i] + otherPose.Position - center;
+            offset -= axis * Vector3.Dot(offset, axis);
+            var length = offset.Length();
+            //A contact at the axle says nothing about the direction.
+            contactDirections[i] = length > description.Radius * 0.1f ? offset / length : default;
+        }
+        var touchesSide = false;
+        for (int i = 0; i < report.Count; ++i)
+            touchesSide |= MathF.Abs(Vector3.Dot(report.Normals[i], axis)) > 0.3f;
+        var windowCos = MathF.Min(0.7f, description.RimRadius / description.Radius - 0.02f);
+
+        for (int sector = 0; sector < description.Sectors; ++sector)
+        {
+            var (sin, cos) = MathF.SinCos((sector + 0.5f) * sectorAngle);
+            var radial = gridX * cos + gridY * sin;
+            var sectorHits = hits.AsSpan(sector * stride, stride);
+            sectorHits.Fill(new Hit { Depth = float.MinValue });
+
+            var isNear = false;
+            for (int i = 0; i < report.Count; ++i)
+                isNear |= contactDirections[i] == default || Vector3.Dot(contactDirections[i], radial) > windowCos;
+            if (!isNear)
+                continue;
+            //Skip sectors that don't come near the other object.
+            var end = radial * (description.Radius + reach);
+            var sideways = Vector3.Abs(axis) * (halfWidth + reach);
+            var sectorMinimum = Vector3.Min(default, end) - sideways;
+            var sectorMaximum = Vector3.Max(default, end) + sideways;
+            if (Vector3.Max(sectorMinimum, otherMinimum) != Vector3.Min(Vector3.Max(sectorMinimum, otherMinimum), Vector3.Min(sectorMaximum, otherMaximum)))
+                continue;
+
+            for (int lane = 0; lane < lanes; ++lane)
+            {
+                var offset = (lane + 0.5f) * laneWidth - halfWidth;
+                if (Cast(axis * offset, radial, LaneRadius(offset), out var hit))
+                    sectorHits[lane] = hit;
+            }
+            //Columns of the sidewalls only matter where something reaches deeper than their radius, or comes from the side.
+            var reachedRadius = description.Radius;
+            for (int lane = 0; lane < lanes; ++lane)
+                reachedRadius = MathF.Min(reachedRadius, description.Radius - sectorHits[lane].Depth);
+            for (int ring = 0; ring < rings; ++ring)
+            {
+                var radius = (ring + 0.5f) * ringWidth;
+                if (!touchesSide && radius < reachedRadius)
+                    continue;
+                var origin = radial * radius;
+                var faceDepth = FaceDepth(radius);
+                if (Cast(origin, -axis, faceDepth, out var hit))
+                    sectorHits[lanes + ring] = hit;
+                if (Cast(origin, axis, faceDepth, out hit))
+                    sectorHits[lanes + rings + ring] = hit;
+            }
+
+            //Something between the columns of both sidewalls is stuck into the tread. The sidewalls must not pinch it.
+            for (int ring = 0; ring < rings; ++ring)
+            {
+                ref var lower = ref sectorHits[lanes + ring];
+                ref var upper = ref sectorHits[lanes + rings + ring];
+                if (lower.Depth > 0 && upper.Depth > 0)
+                {
+                    var (lowerDepth, upperDepth) = (lower.Depth * lower.Weight, upper.Depth * upper.Weight);
+                    lower.Weight *= MathF.Max(0, 1 - upperDepth / lowerDepth);
+                    upper.Weight *= MathF.Max(0, 1 - lowerDepth / upperDepth);
+                }
+            }
+
+            //Near the shoulder, an object is within reach of columns of both kinds. It belongs to the direction in which it entered less deeply.
+            for (int direction = 0; direction < 2; ++direction)
+            {
+                var sign = direction * 2 - 1;
+                var sideHits = sectorHits.Slice(lanes + direction * rings, rings);
+                var sideDepth = 0f;
+                Vector3 sideNormal = default, treadNormal = default;
+                for (int ring = 0; ring < rings; ++ring)
+                {
+                    if (sideHits[ring].Depth * sideHits[ring].Weight > sideDepth)
+                    {
+                        sideDepth = sideHits[ring].Depth * sideHits[ring].Weight;
+                        sideNormal = sideHits[ring].Normal;
+                    }
+                }
+                //How much of a lane lies in the part of the tread that the side columns have found the object in.
+                float GetOverlap(int lane) => Math.Clamp((((lane + 0.5f) * laneWidth - halfWidth) * sign - halfWidth + sideDepth) / laneWidth + 0.5f, 0, 1);
+                var treadDepth = 0f;
+                for (int lane = 0; lane < lanes; ++lane)
+                {
+                    var depth = sectorHits[lane].Depth * sectorHits[lane].Weight * GetOverlap(lane);
+                    if (depth > treadDepth)
+                    {
+                        treadDepth = depth;
+                        treadNormal = sectorHits[lane].Normal;
+                    }
+                }
+                var treadShare = 1f;
+                if (sideDepth > 0 && treadDepth > 0)
+                {
+                    var favoredSide = FavorKnownDirection(sideDepth, sideNormal, report.Other);
+                    var favoredTread = FavorKnownDirection(treadDepth, treadNormal, report.Other);
+                    treadShare = SmoothStep((favoredSide / (favoredSide + favoredTread) - 0.25f) * 2);
+                }
+                for (int lane = 0; lane < lanes; ++lane)
+                {
+                    var offset = ((lane + 0.5f) * laneWidth - halfWidth) * sign;
+                    //Each lane belongs to the side that it is closer to. A lane exactly in the middle goes to +Y.
+                    if ((lane * 2 + 1 >= lanes) != (direction == 1) || sectorHits[lane].Depth == float.MinValue)
+                        continue;
+                    var share = sectorHits[lane].Depth > 0 ? 1 + (treadShare - 1) * GetOverlap(lane) : 1;
+                    AddCell(cells, sectorHits[lane], radial, laneWidth * description.Radius * sectorAngle, share,
+                        description.TreadStiffness, LaneRadius(offset) - description.RimRadius, sector * stride + lane);
+                }
+                var sideShare = treadDepth > 0 && sideDepth > 0 ? 1 - treadShare : 1;
+                for (int ring = 0; ring < rings; ++ring)
+                {
+                    if (sideHits[ring].Depth == float.MinValue)
+                        continue;
+                    var radius = (ring + 0.5f) * ringWidth;
+                    AddCell(cells, sideHits[ring], axis * sign, radius * sectorAngle * ringWidth, sideHits[ring].Depth > 0 ? sideShare : 1,
+                        description.SidewallStiffness, radius < description.RimRadius ? 0 : halfWidth * 0.6f, sector * stride + lanes + direction * rings + ring);
+                }
+            }
+        }
+
+        //Something small may have slipped between the columns. The regular contacts know about it, so give them columns too, unless their neighbors already carry the load.
+        Vector3 middle = default;
+        for (int i = 0; i < report.Count; ++i)
+            middle += report.Contacts[i] / report.Count;
+        //Once something small is deep inside, the regular contacts may point to its sides only. Look again where it was pushed into the tread before.
+        Hit followed = default;
+        Vector3 followedRadial = default;
+        float followedAlong = 0, followedArea = 0;
+        foreach (ref readonly var patch in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Patches))
+        {
+            if (patch.Other.Packed != report.Other.Packed || MathF.Abs(Vector3.Dot(patch.Normal, axis)) > 0.7f)
+                continue;
+            QuaternionEx.TransformWithoutOverlap(patch.Anchor, otherPose.Orientation, out var offset);
+            offset += otherPose.Position - center;
+            var along = Vector3.Dot(offset, axis);
+            var radial = offset - axis * along;
+            var radius = radial.Length();
+            if (radius < 1e-5f * description.Radius || MathF.Abs(along) > halfWidth)
+                continue;
+            radial /= radius;
+            if (Cast(axis * along, radial, LaneRadius(along), out var hit) && hit.Depth > followed.Depth)
+            {
+                followed = hit;
+                followedRadial = radial;
+                followedAlong = along;
+            }
+        }
+        //Neighbors that already carry a few times the load of one more column make it unnecessary.
+        var gridCellCount = cells.Count;
+        float GetMissingShare(in Hit hit, float stiffness)
+        {
+            var support = 0f;
+            var reachSquared = 4 * laneWidth * laneWidth;
+            for (int i = 0; i < gridCellCount; ++i)
+            {
+                var cell = cells[i];
+                var distanceSquared = Vector3.DistanceSquared(cell.Offset, hit.Offset);
+                if (cell.Depth > 0 && distanceSquared < reachSquared)
+                    support += cell.Stiffness * cell.Depth * cell.Area * cell.Scale * (1 - distanceSquared / reachSquared);
+            }
+            return MathF.Max(0, 1 - support / (3 * stiffness * hit.Depth * laneWidth * description.Radius * sectorAngle));
+        }
+        void AddTreadColumn(in Hit hit, Vector3 radial, float along, float area)
+        {
+            var lane = Math.Clamp((int)((along + halfWidth) / laneWidth), 0, lanes - 1);
+            var index = GetSector(radial) * stride + lane;
+            AddCell(cells, hit, radial, area, GetMissingShare(hit, description.TreadStiffness),
+                description.TreadStiffness, LaneRadius(along) - description.RimRadius, index);
+        }
+        int GetSector(Vector3 radial)
+        {
+            var angle = MathF.Atan2(Vector3.Dot(radial, gridY), Vector3.Dot(radial, gridX));
+            return Math.Clamp((int)((angle < 0 ? angle + MathF.Tau : angle) / sectorAngle), 0, description.Sectors - 1);
+        }
+        var columnArea = laneWidth * description.Radius * sectorAngle;
+        for (int i = 0; i < report.Count; ++i)
+        {
+            if (report.Depths[i] <= 0)
+                continue;
+            var normal = report.Normals[i];
+            var toMiddle = middle - report.Contacts[i];
+            var inward = toMiddle * MathF.Min(1, 0.004f * description.Radius / MathF.Max(1e-12f, toMiddle.Length())) - normal * (0.002f * description.Radius);
+            float along = 0, radius = 0;
+            Vector3 radial = default, radialTread = default;
+            Hit tread = default, side = default;
+            bool hitTread = false, hitSide = false;
+            var sign = 1;
+            //Contacts lie on the surface of either of the two objects, and on the very edges of thin ones. Look a little inside of the other object at both places.
+            for (int attempt = 0; attempt < 2; ++attempt)
+            {
+                var offset = report.Contacts[i] + inward + normal * (attempt * report.Depths[i]);
+                if (!report.WheelIsA)
+                    offset += otherPose.Position - center;
+                var candidateAlong = Vector3.Dot(offset, axis);
+                var candidateRadial = offset - axis * candidateAlong;
+                var candidateRadius = candidateRadial.Length();
+                if (candidateRadius < 1e-5f * description.Radius)
+                    continue;
+                candidateRadial /= candidateRadius;
+                candidateAlong = Math.Clamp(candidateAlong, -halfWidth * 0.98f, halfWidth * 0.98f);
+                candidateRadius = MathF.Min(candidateRadius, description.Radius * 0.98f);
+                var candidateSign = candidateAlong < 0 ? -1 : 1;
+                if (Cast(axis * candidateAlong, candidateRadial, LaneRadius(candidateAlong), out var hit) && hit.Depth > tread.Depth)
+                {
+                    hitTread = true;
+                    tread = hit;
+                    along = candidateAlong;
+                    radialTread = candidateRadial;
+                }
+                if (Cast(candidateRadial * candidateRadius, axis * candidateSign, FaceDepth(candidateRadius), out hit) && hit.Depth > side.Depth)
+                {
+                    hitSide = true;
+                    side = hit;
+                    sign = candidateSign;
+                    radius = candidateRadius;
+                    radial = candidateRadial;
+                }
+            }
+            if (hitTread && hitSide)
+                hitTread = FavorKnownDirection(tread.Depth, tread.Normal, report.Other) <= FavorKnownDirection(side.Depth, side.Normal, report.Other);
+            else if (!hitTread && !hitSide)
+                continue;
+            if (hitTread)
+                AddTreadColumn(tread, radialTread, along, columnArea);
+            else if (followed.Depth > 0 && FavorKnownDirection(1, side.Normal, report.Other) == 1)
+                followedArea += columnArea;
+            else
+            {
+                var ring = Math.Clamp((int)(radius / ringWidth), 0, rings - 1);
+                var index = GetSector(radial) * stride + lanes + (sign > 0 ? rings : 0) + ring;
+                AddCell(cells, side, axis * sign, columnArea, GetMissingShare(side, description.SidewallStiffness),
+                    description.SidewallStiffness, radius < description.RimRadius ? 0 : halfWidth * 0.6f, index);
+            }
+        }
+
+        if (followedArea > 0)
+            AddTreadColumn(followed, followedRadial, followedAlong, followedArea);
+
+        if (cells.Count > 0)
+            CreatePatches(tire, report, axis, otherPose.Position - center, otherPose.Orientation, cells);
+    }
+
+    static float SmoothStep(float x)
+    {
+        x = Math.Clamp(x, 0, 1);
+        return x * x * (3 - 2 * x);
+    }
+
+    static void AddCell(List<Cell> cells, in Hit hit, Vector3 direction, float area, float share, float stiffness, float rimDepth, int index)
+    {
+        var weight = hit.Weight * share;
+        area *= weight;
+        if (area <= 0)
+            return;
+        Cell cell;
+        cell.Weight = weight;
+        cell.Offset = hit.Offset;
+        cell.Normal = hit.Normal;
+        //Pressure acts along the normal of the surface, on the area that the column covers there. This makes the force the gradient of an elastic energy.
+        cell.Scale = 1 / MathF.Max(0.25f, -Vector3.Dot(direction, hit.Normal));
+        cell.Depth = hit.Depth;
+        cell.RimDepth = rimDepth;
+        cell.Area = area;
+        cell.Stiffness = stiffness;
+        cell.Index = index;
+        cell.Group = -1;
+        cells.Add(cell);
+    }
+
+    static float GetPressure(in Cell cell, float depth) => cell.Stiffness * MathF.Max(0, depth);
+
+    void CreatePatches(Tire tire, in Report report, Vector3 axis, Vector3 offsetB, Quaternion orientationB, List<Cell> cells)
+    {
+        ref var description = ref tire.Description;
+        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cells);
+        if (RecordPressures)
+        {
+            foreach (ref var cell in span)
+                tire.CellPressures[cell.Index] += GetPressure(cell, cell.Depth);
+        }
+        for (int group = 0; group < MaximumPatchesPerPair; ++group)
+        {
+            //Start with the deepest cell that has no patch yet, and take everything that is pushed in about the same direction.
+            var seed = -1;
+            for (int i = 0; i < span.Length; ++i)
+            {
+                if (span[i].Group < 0 && (seed < 0 || span[i].Depth > span[seed].Depth))
+                    seed = i;
+            }
+            if (seed < 0)
+                break;
+            var seedNormal = span[seed].Normal;
+            var minimumDot = group == MaximumPatchesPerPair - 1 ? 0 : 0.85f;
+            foreach (ref var cell in span)
+            {
+                if (cell.Group < 0 && Vector3.Dot(cell.Normal, seedNormal) >= minimumDot)
+                    cell.Group = group;
+            }
+            CreatePatch(tire, report, axis, offsetB, orientationB, span, group, seedNormal);
+        }
+    }
+
+    static void EvaluateForce(ReadOnlySpan<Cell> cells, int group, Vector3 normal, float compression, out float force, out float stiffness)
+    {
+        force = 0;
+        stiffness = 0;
+        foreach (ref readonly var cell in cells)
+        {
+            if (cell.Group != group)
+                continue;
+            var alignment = Vector3.Dot(cell.Normal, normal);
+            if (alignment <= 0)
+                continue;
+            var scale = cell.Scale * alignment;
+            var depth = cell.Depth + compression * scale;
+            if (depth <= 0)
+                continue;
+            force += GetPressure(cell, depth) * cell.Area * scale;
+            stiffness += cell.Stiffness * cell.Area * scale * scale;
+        }
+    }
+
+    static void CreatePatch(Tire tire, in Report report, Vector3 axis, Vector3 offsetB, Quaternion orientationB, ReadOnlySpan<Cell> cells, int group, Vector3 normal)
+    {
+        ref var description = ref tire.Description;
+        var rimDepth = description.Radius - description.RimRadius;
+
+        //The motion that brings the first cell into contact; negative if something touches already.
+        var touch = float.MaxValue;
+        var rim = float.MaxValue;
+        foreach (ref readonly var cell in cells)
+        {
+            if (cell.Group != group)
+                continue;
+            var scale = cell.Scale * MathF.Max(0.1f, Vector3.Dot(cell.Normal, normal));
+            touch = MathF.Min(touch, -cell.Depth / scale);
+            //The less a column belongs to this surface, the later it hits the rim.
+            rim = MathF.Min(rim, (cell.RimDepth - cell.Depth) / scale + rimDepth * (1 / cell.Weight - 1));
+        }
+        var start = MathF.Max(0, touch + 0.02f * rimDepth);
+        if (touch <= -0.02f * rimDepth)
+            start = 0;
+
+        //Center and direction of the pressure.
+        var total = 0f;
+        Vector3 center = default, direction = default;
+        foreach (ref readonly var cell in cells)
+        {
+            if (cell.Group != group)
+                continue;
+            var force = GetPressure(cell, cell.Depth + start * cell.Scale * Vector3.Dot(cell.Normal, normal)) * cell.Area * cell.Scale;
+            total += force;
+            center += cell.Offset * force;
+            direction += cell.Normal * force;
+        }
+        if (!(total > 0) || direction.LengthSquared() < 1e-6f * total * total)
+            return;
+        center /= total;
+        normal = Vector3.Normalize(direction);
+
+        TirePatch patch = default;
+        patch.Offset = center;
+        patch.Normal = normal;
+        patch.Axis = axis;
+        var forward = Vector3.Cross(axis, normal);
+        var tread = forward.Length();
+        if (tread < 0.1f)
+        {
+            //The sidewall has no rolling direction. Use the direction in which the wheel's surface moves.
+            forward = Vector3.Cross(center, axis);
+            forward -= normal * Vector3.Dot(forward, normal);
+            if (forward.LengthSquared() < 1e-10f * description.Radius * description.Radius)
+                forward = Vector3.Cross(normal, MathF.Abs(normal.X) < 0.7f ? Vector3.UnitX : Vector3.UnitY);
+        }
+        patch.Longitudinal = Vector3.Normalize(forward);
+        var side = Vector3.Cross(normal, patch.Longitudinal);
+
+        float varianceX = 0, varianceY = 0;
+        foreach (ref readonly var cell in cells)
+        {
+            if (cell.Group != group)
+                continue;
+            var weight = GetPressure(cell, cell.Depth + start * cell.Scale * Vector3.Dot(cell.Normal, normal)) * cell.Area * cell.Scale / total;
+            var x = Vector3.Dot(cell.Offset - center, patch.Longitudinal);
+            var y = Vector3.Dot(cell.Offset - center, side);
+            varianceX += x * x * weight;
+            varianceY += y * y * weight;
+        }
+
+        //Tangents of a convex curve never exceed it, so the maximum of a few of them is a good approximation that is exact where the wheel is now.
+        EvaluateForce(cells, group, normal, start, out var force0, out var stiffness0);
+        EvaluateForce(cells, group, normal, start + 0.12f * rimDepth, out var force1, out var stiffness1);
+        EvaluateForce(cells, group, normal, start + 0.4f * rimDepth, out var force2, out var stiffness2);
+        patch.Stiffnesses = new Vector4(stiffness0, stiffness1, stiffness2, 0);
+        patch.Forces = new Vector4(force0, force1, force2, 0) - patch.Stiffnesses * new Vector4(start, start + 0.12f * rimDepth, start + 0.4f * rimDepth, 0);
+        //The last line is the rim. It is hard, so its stiffness doesn't depend on the size of what hits it. It continues from the force of the rubber at that point.
+        //Something may show up far inside of the rim, for example after teleporting. Don't let the hard spring shoot it out.
+        rim = MathF.Max(rim, -0.2f * rimDepth);
+        EvaluateForce(cells, group, normal, rim, out var forceAtRim, out var stiffnessAtRim);
+        patch.Stiffnesses.W = stiffnessAtRim + description.RimStiffness;
+        patch.Forces.W = forceAtRim - patch.Stiffnesses.W * rim;
+
+        patch.DampingTime = description.DampingTime;
+        patch.RollingRadius = (center - axis * Vector3.Dot(center, axis)).Length() * tread;
+        //The variance of a parabolic pressure distribution is a fifth of its squared half length.
+        patch.HalfLength = MathF.Min(description.Radius * 0.5f, MathF.Sqrt(5 * varianceX));
+        patch.TwistRadius = MathF.Sqrt(varianceX + varianceY) + 0.01f * description.Radius;
+        patch.RollingResistance = description.RollingResistance * description.Radius;
+        var friction = report.Friction * (1 + description.LoadSensitivity);
+        patch.LongitudinalFriction = description.LongitudinalFriction * friction;
+        patch.LateralFriction = description.LateralFriction * friction;
+        patch.SlidingFriction = description.SlidingFriction;
+        patch.SlidingSpeed = description.SlidingSpeed;
+        patch.LoadSensitivity = description.LoadSensitivity / description.ReferenceLoad;
+        patch.LongitudinalStiffness = description.LongitudinalStiffness;
+        patch.LateralStiffness = description.LateralStiffness;
+        patch.RelaxationLength = description.RelaxationLength;
+        QuaternionEx.TransformWithoutOverlap(center - offsetB, QuaternionEx.Conjugate(orientationB), out var anchor);
+        tire.Measured.Add(new MeasuredPatch { Other = report.Other, OffsetB = offsetB, Patch = patch, Anchor = anchor });
+    }
+
+    /// <summary>
+    /// A round tire looks the same after any turn about its axle, so pressure alone can't spin it. The finite size of the cells leaves a small error, which would slowly drive a wheel.
+    /// Remove it by moving the centers of pressure slightly along the tread.
+    /// </summary>
+    static void BalanceSpin(Tire tire)
+    {
+        float torque = 0, change = 0;
+        foreach (var measured in tire.Measured)
+        {
+            ref readonly var patch = ref measured.Patch;
+            var force = MathF.Max(0, patch.Forces.X);
+            torque += force * Vector3.Dot(Vector3.Cross(patch.Offset, patch.Normal), patch.Axis);
+            change += force * Vector3.Dot(Vector3.Cross(patch.Longitudinal, patch.Normal), patch.Axis);
+        }
+        if (MathF.Abs(change) < 1e-9f)
+            return;
+        var limit = tire.Description.Radius * MathF.Tau / tire.Description.Sectors;
+        var shift = Math.Clamp(-torque / change, -limit, limit);
+        foreach (ref var measured in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Measured))
+        {
+            if (measured.Patch.RollingRadius > 0.1f * tire.Description.Radius)
+                measured.Patch.Offset += measured.Patch.Longitudinal * shift;
+        }
+    }
+
+    void UpdateConstraints(Tire tire)
+    {
+        var measured = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Measured);
+        var solver = simulation.Solver;
+        //Keep the constraints of patches that still exist, so that their impulses and deflections carry over.
+        //A wheel that just woke up has no reports about what it stood on, so those patches stay as they were for one more timestep.
+        for (int i = tire.WasAsleep ? -1 : tire.Patches.Count - 1; i >= 0; --i)
+        {
+            var state = tire.Patches[i];
+            ReadPatch(state, out var old);
+            var best = -1;
+            var bestDot = 0.7f;
+            for (int j = 0; j < measured.Length; ++j)
+            {
+                var dot = Vector3.Dot(measured[j].Patch.Normal, old.Normal);
+                if (!measured[j].Used && measured[j].Other.Packed == state.Other.Packed && dot > bestDot)
+                {
+                    best = j;
+                    bestDot = dot;
+                }
+            }
+            if (best < 0)
+            {
+                solver.Remove(state.Constraint);
+                tire.Patches.RemoveAt(i);
+                continue;
+            }
+            ref var target = ref measured[best];
+            target.Used = true;
+            state.Normal = target.Patch.Normal;
+            state.Anchor = target.Anchor;
+            tire.Patches[i] = state;
+            var deflection = old.Longitudinal * old.Deflection.X + Vector3.Cross(old.Normal, old.Longitudinal) * old.Deflection.Y;
+            target.Patch.Deflection = new Vector3(
+                Vector3.Dot(deflection, target.Patch.Longitudinal),
+                Vector3.Dot(deflection, Vector3.Cross(target.Patch.Normal, target.Patch.Longitudinal)), old.Deflection.Z);
+            if (target.Other.Mobility == CollidableMobility.Static)
+                solver.ApplyDescription(state.Constraint, new TireContactOneBody { Patch = target.Patch });
+            else
+                solver.ApplyDescription(state.Constraint, new TireContact { OffsetB = target.OffsetB, Patch = target.Patch });
+        }
+        foreach (ref var target in measured)
+        {
+            if (target.Used)
+                continue;
+            var constraint = target.Other.Mobility == CollidableMobility.Static ?
+                solver.Add(tire.Wheel, new TireContactOneBody { Patch = target.Patch }) :
+                solver.Add(tire.Wheel, target.Other.BodyHandle, new TireContact { OffsetB = target.OffsetB, Patch = target.Patch });
+            tire.Patches.Add(new Patch { Constraint = constraint, Other = target.Other, Normal = target.Patch.Normal, Anchor = target.Anchor });
+        }
+    }
+}

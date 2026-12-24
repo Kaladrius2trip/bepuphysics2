@@ -1,0 +1,674 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuPhysics.Constraints;
+using BepuUtilities;
+using BepuUtilities.Memory;
+using Demos;
+using Demos.Demos;
+using Demos.Demos.Cars;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace DemoTests;
+
+/// <summary>
+/// Checks soft tires on a rig that carries a quarter of a car: a wheel on a heavy carriage that can't tilt.
+/// </summary>
+public class TireTests
+{
+    const float Gravity = 10, Radius = 0.32f, Width = 0.2f, WheelMass = 20, Load = 4000, Deflection = 0.02f;
+    static readonly Vector3 X = Vector3.UnitX, Y = Vector3.UnitY, Z = Vector3.UnitZ;
+
+    readonly ITestOutputHelper output;
+    public TireTests(ITestOutputHelper output) => this.output = output;
+
+    sealed class Rig : IDisposable
+    {
+        public readonly BufferPool Pool = new();
+        public readonly Simulation Simulation;
+        public readonly CollidableProperty<CarBodyProperties> Properties = new();
+        public readonly Tires Tires;
+        public readonly float Dt;
+        public BodyHandle Wheel, Carriage;
+        public ConstraintHandle Hinge, Motor;
+        readonly List<TirePatchForces> forces = new();
+        readonly ThreadDispatcher dispatcher;
+
+        public Rig(float dt = 1 / 60f, int substeps = 8, int iterations = 1, Vector3? gravity = null, int threads = 1)
+        {
+            Dt = dt;
+            var reference = new TiresReference();
+            Simulation = Simulation.Create(Pool, new CarCallbacks { Properties = Properties, Tires = reference },
+                new DemoPoseIntegratorCallbacks(gravity ?? new Vector3(0, -Gravity, 0), 0, 0), new SolveDescription(iterations, substeps));
+            Tires = reference.Value = new Tires(Simulation);
+            if (threads > 1)
+                dispatcher = new ThreadDispatcher(threads);
+        }
+
+        public void Ground() => Static(new Box(400, 2, 400), new Vector3(0, -1, 0));
+        public StaticHandle Static<TShape>(TShape shape, RigidPose pose) where TShape : unmanaged, IConvexShape =>
+            Simulation.Statics.Add(new StaticDescription(pose.Position, pose.Orientation, Simulation.Shapes.Add(shape)));
+
+        public BodyHandle Dynamic<TShape>(TShape shape, RigidPose pose, float mass, float friction = 1) where TShape : unmanaged, IConvexShape
+        {
+            var body = Simulation.Bodies.Add(BodyDescription.CreateDynamic(pose, shape.ComputeInertia(mass), new(Simulation.Shapes.Add(shape), 0.5f), 0.01f));
+            Properties.Allocate(body) = new CarBodyProperties { Friction = friction, Filter = new SubgroupCollisionFilter(body.Value, 0) };
+            return body;
+        }
+
+        /// <summary>
+        /// Adds a wheel and a carriage without a shape that holds it upright. The axle points along X, and positive spin rolls the wheel toward +Z.
+        /// </summary>
+        public void AddWheel(Vector3 position, float mass = Load / Gravity, float friction = 1, TireDescription? tire = null)
+        {
+            var orientation = QuaternionEx.CreateFromAxisAngle(Z, -MathF.PI / 2);
+            Wheel = Dynamic(new Cylinder(Radius, Width), new RigidPose(position, orientation), WheelMass, friction);
+            Tires.Add(Wheel, tire ?? TireDescription.Create(Radius, Width, Load, Deflection));
+            Carriage = Simulation.Bodies.Add(BodyDescription.CreateDynamic(position, new BodyInertia { InverseMass = 1 / (mass - WheelMass) }, default, 0.01f));
+            Properties.Allocate(Carriage) = default;
+            Simulation.Solver.Add(Carriage, Wheel, new BallSocket { SpringSettings = new SpringSettings(120, 1) });
+            Hinge = Simulation.Solver.Add(Carriage, Wheel, new AngularHinge { LocalHingeAxisA = X, LocalHingeAxisB = Y, SpringSettings = new SpringSettings(120, 1) });
+            Motor = Simulation.Solver.Add(Wheel, Carriage, new AngularAxisMotor { LocalAxisA = Y, Settings = new MotorSettings(0, 0) });
+        }
+
+        /// <summary>
+        /// Drags the carriage at a constant velocity. It can still move up and down.
+        /// </summary>
+        public void Tow(Vector3 velocity)
+        {
+            var tow = Simulation.Bodies.Add(BodyDescription.CreateKinematic(C.Pose.Position, new BodyVelocity(velocity), default, -1));
+            Simulation.Solver.Add(tow, Carriage, new PointOnLineServo { LocalDirection = Y, ServoSettings = ServoSettings.Default, SpringSettings = new SpringSettings(120, 1) });
+        }
+
+        public BodyReference W => Simulation.Bodies[Wheel];
+        public BodyReference C => Simulation.Bodies[Carriage];
+        public Vector3 Axle => QuaternionEx.Transform(Y, W.Pose.Orientation);
+        public float Spin => Vector3.Dot(W.Velocity.Angular, Axle);
+        public float SubstepDt => Dt / Simulation.Solver.SubstepCount;
+
+        public List<TirePatchForces> Forces()
+        {
+            forces.Clear();
+            Tires.GetForces(Wheel, SubstepDt, forces);
+            return forces;
+        }
+        public Vector3 TotalForce()
+        {
+            Vector3 sum = default;
+            foreach (var force in Forces())
+                sum += force.Force;
+            return sum;
+        }
+
+        public void Step() => Simulation.Timestep(Dt, dispatcher);
+        public void Run(float duration, Action afterStep = null)
+        {
+            var steps = (int)MathF.Round(duration / Dt);
+            for (int i = 0; i < steps; ++i)
+            {
+                Step();
+                afterStep?.Invoke();
+            }
+        }
+
+        public void Dispose()
+        {
+            Tires.Dispose();
+            Simulation.Dispose();
+            dispatcher?.Dispose();
+            Pool.Clear();
+        }
+    }
+
+    static float Energy(Rig rig)
+    {
+        var sum = 0f;
+        for (int i = 0; i < rig.Simulation.Bodies.ActiveSet.Count; ++i)
+        {
+            var body = rig.Simulation.Bodies[rig.Simulation.Bodies.ActiveSet.IndexToHandle[i]];
+            var inertia = body.LocalInertia;
+            if (inertia.InverseMass == 0)
+                continue;
+            var mass = 1 / inertia.InverseMass;
+            sum += 0.5f * mass * body.Velocity.Linear.LengthSquared() + mass * Gravity * body.Pose.Position.Y;
+            if (inertia.InverseInertiaTensor.XX > 0)
+            {
+                var spin = QuaternionEx.Transform(body.Velocity.Angular, QuaternionEx.Conjugate(body.Pose.Orientation));
+                sum += 0.5f * (spin.X * spin.X / inertia.InverseInertiaTensor.XX + spin.Y * spin.Y / inertia.InverseInertiaTensor.YY + spin.Z * spin.Z / inertia.InverseInertiaTensor.ZZ);
+            }
+        }
+        return sum;
+    }
+
+    static void InRange(float minimum, float maximum, float actual, string name) =>
+        Assert.True(actual >= minimum && actual <= maximum, $"{name}: expected {minimum} to {maximum}, got {actual}");
+
+    static void Roll(Rig rig, float speed, float spinRadius = Radius)
+    {
+        rig.W.Velocity = new BodyVelocity(new Vector3(0, 0, speed), new Vector3(speed / spinRadius, 0, 0));
+        rig.C.Velocity.Linear = rig.W.Velocity.Linear;
+    }
+
+    static void KeepAwake(Rig rig) => rig.W.Activity.SleepThreshold = rig.C.Activity.SleepThreshold = -1;
+
+    [Theory]
+    [InlineData(1 / 60f, 8, 1)]
+    [InlineData(1 / 60f, 4, 1)]
+    [InlineData(1 / 60f, 1, 8)]
+    [InlineData(1 / 144f, 4, 8)]
+    [InlineData(1 / 30f, 8, 1)]
+    public void CompressionMatchesTheDescription(float dt, int substeps, int iterations)
+    {
+        var last = 0f;
+        foreach (var load in new[] { 1000f, 2000, 4000, 8000 })
+        {
+            using var rig = new Rig(dt, substeps, iterations);
+            rig.Ground();
+            rig.AddWheel(new Vector3(0, Radius, 0), load / Gravity);
+            KeepAwake(rig);
+            rig.Run(5);
+            var deflection = Radius - rig.W.Pose.Position.Y;
+            output.WriteLine($"{load} N: {deflection * 1000:0.00} mm");
+            var forces = Assert.Single(rig.Forces());
+            InRange(load * 0.99f, load * 1.01f, forces.Normal, "normal force");
+            if (load == Load)
+                InRange(Deflection * 0.95f, Deflection * 1.05f, deflection, "compression at the reference load");
+            Assert.True(deflection > last);
+            last = deflection;
+        }
+    }
+
+    [Theory]
+    [InlineData(0.5f)]
+    [InlineData(10f)]
+    [InlineData(60f)]
+    public void RollsSmoothly(float speed)
+    {
+        using var rig = new Rig();
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, -150));
+        Roll(rig, speed, Radius - Deflection);
+        rig.Run(2);
+        float low = float.MaxValue, high = 0, lowLoad = float.MaxValue, highLoad = 0, start = rig.C.Velocity.Linear.Z;
+        rig.Run(2, () =>
+        {
+            var height = rig.W.Pose.Position.Y;
+            var load = rig.TotalForce().Y;
+            low = MathF.Min(low, height);
+            high = MathF.Max(high, height);
+            lowLoad = MathF.Min(lowLoad, load);
+            highLoad = MathF.Max(highLoad, load);
+        });
+        InRange(0, 1e-4f, high - low, "height variation");
+        InRange(Load * 0.995f, Load * 1.005f, lowLoad, "lowest load");
+        InRange(Load * 0.995f, Load * 1.005f, highLoad, "highest load");
+        //The wheel's own inertia is rolled along, too.
+        InRange(0.1f, 0.14f, (start - rig.C.Velocity.Linear.Z) / 2, "deceleration by rolling resistance");
+        InRange(-1e-4f, 1e-4f, rig.W.Pose.Position.X, "sideways drift");
+    }
+
+    /// <summary>
+    /// Tows the wheel with a given slip, and returns the friction relative to the load.
+    /// </summary>
+    static (float Longitudinal, float Lateral, float Aligning, float Normal) MeasureSlip(float speed, float slipRatio, float slipAngle, float load = Load, float friction = 1)
+    {
+        using var rig = new Rig();
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, -100), load / Gravity, friction);
+        Roll(rig, speed);
+        rig.Tow(new Vector3(0, 0, speed));
+        rig.Simulation.Solver.ApplyDescription(rig.Hinge, new AngularHinge
+        {
+            LocalHingeAxisA = new Vector3(MathF.Cos(slipAngle), 0, -MathF.Sin(slipAngle)),
+            LocalHingeAxisB = Y,
+            SpringSettings = new SpringSettings(120, 1)
+        });
+        rig.Run(1);
+        var radius = rig.W.Pose.Position.Y;
+        rig.Simulation.Solver.ApplyDescription(rig.Motor, new AngularAxisMotor { LocalAxisA = Y, TargetVelocity = speed * MathF.Cos(slipAngle) * (1 - slipRatio) / radius, Settings = new MotorSettings(1e9f, 0) });
+        rig.Run(1);
+        Vector4 sum = default;
+        rig.Run(1, () =>
+        {
+            foreach (var forces in rig.Forces())
+                sum += new Vector4(forces.Longitudinal, forces.Lateral, forces.Aligning, forces.Normal);
+        });
+        return (sum.X / sum.W, sum.Y / sum.W, sum.Z / sum.W, sum.W * rig.Dt);
+    }
+
+    [Theory]
+    [InlineData(2f)]
+    [InlineData(15f)]
+    [InlineData(40f)]
+    public void SlipCurvesHaveTheUsualShape(float speed)
+    {
+        float Brake(float slip) => MathF.Abs(MeasureSlip(speed, slip, 0).Longitudinal);
+        float Side(float slip) => MathF.Abs(MeasureSlip(speed, 0, MathF.Atan(slip)).Lateral);
+        foreach (var slip in new[] { 0, 0.01f, 0.02f, 0.05f, 0.1f, 0.15f, 0.25f, 0.5f, 1 })
+            output.WriteLine($"slip {slip:0.00}: longitudinal {Brake(slip):0.000}, lateral {Side(slip):0.000}");
+        InRange(0, 0.02f, Brake(0), "longitudinal at zero slip");
+        InRange(0, 0.002f, Side(0), "lateral at zero slip");
+        InRange(0.2f, 0.25f, Brake(0.01f), "longitudinal at 1%");
+        InRange(0.14f, 0.18f, Side(0.01f), "lateral at 1%");
+        InRange(1, 1.06f, Brake(0.13f), "longitudinal peak");
+        InRange(0.94f, 1.01f, Side(0.15f), "lateral peak");
+        Assert.True(Brake(1) < Brake(0.13f) - 0.05f && Side(1) < Side(0.15f) - 0.05f, "A sliding tire should have less grip than a rolling one.");
+    }
+
+    [Fact]
+    public void BrakingAndCorneringShareGrip()
+    {
+        var side = MathF.Abs(MeasureSlip(15, 0, 0.1f).Lateral);
+        var both = MeasureSlip(15, 0.15f, 0.1f);
+        output.WriteLine($"side {side}, combined {both}");
+        Assert.True(MathF.Abs(both.Lateral) < side * 0.8f);
+        InRange(0.8f, 1.06f, new Vector2(both.Longitudinal / 1.05f, both.Lateral).Length(), "combined grip");
+        //A locked wheel slides straight ahead, wherever it is steered.
+        var locked = MeasureSlip(15, 1, 0.3f);
+        var force = Vector2.Normalize(new Vector2(locked.Longitudinal, locked.Lateral));
+        InRange(MathF.Cos(0.3f) - 0.03f, MathF.Cos(0.3f) + 0.03f, MathF.Abs(force.X), "direction of a locked wheel's friction");
+    }
+
+    [Fact]
+    public void GripGrowsLessThanLoad()
+    {
+        float light = MathF.Abs(MeasureSlip(15, 0, 0.15f, Load / 2).Lateral), heavy = MathF.Abs(MeasureSlip(15, 0, 0.15f, Load * 2).Lateral);
+        output.WriteLine($"{light} {heavy}");
+        InRange(0.77f, 0.87f, heavy / light, "relative loss of grip");
+        var ice = MathF.Abs(MeasureSlip(15, 0, 0.15f, Load, 0.1f).Lateral);
+        InRange(0.07f, 0.105f, ice, "grip on ice");
+    }
+
+    [Fact]
+    public void SideForceBuildsUpOverTheRelaxationLength()
+    {
+        foreach (var speed in new[] { 2f, 10, 30 })
+        {
+            using var rig = new Rig(1 / 240f);
+            rig.Ground();
+            rig.AddWheel(new Vector3(0, Radius - Deflection, -100));
+            Roll(rig, speed, Radius - Deflection);
+            rig.Run(1);
+            //Dragging it sideways changes the slip at once, without turning the wheel.
+            rig.C.Velocity.Linear.X = rig.W.Velocity.Linear.X = speed * 0.02f;
+            rig.Tow(new Vector3(speed * 0.02f, 0, rig.C.Velocity.Linear.Z));
+            var start = rig.W.Pose.Position.Z;
+            var distance = 0f;
+            var steady = 0.31f * Load;
+            rig.Run(4 * Radius / speed, () =>
+            {
+                if (distance == 0 && MathF.Abs(rig.TotalForce().X) > steady * 0.632f)
+                    distance = rig.W.Pose.Position.Z - start;
+            });
+            output.WriteLine($"{speed} m/s: {distance} m");
+            InRange(Radius * 0.6f, Radius * 1.4f, distance, "relaxation length");
+        }
+    }
+
+    [Fact]
+    public void AligningTorquePeaksBeforeGripDoes()
+    {
+        //The torque of the side force's lever arm is not part of the reported forces. Measure it at a wheel that is free to steer.
+        float SteerRate(float angle)
+        {
+            using var rig = new Rig(1 / 240f, gravity: default(Vector3));
+            rig.Ground();
+            rig.AddWheel(new Vector3(0, Radius - Deflection, -100));
+            rig.Simulation.Solver.Remove(rig.Hinge);
+            Roll(rig, 15, Radius - Deflection);
+            rig.Tow(new Vector3(0, 0, 15));
+            var steer = QuaternionEx.CreateFromAxisAngle(Y, angle);
+            var orientation = QuaternionEx.CreateFromAxisAngle(Z, -MathF.PI / 2);
+            //Hold the pose until the side force has built up.
+            rig.Run(0.2f, () =>
+            {
+                rig.W.Pose.Orientation = QuaternionEx.Concatenate(orientation, steer);
+                rig.W.Pose.Position.Y = Radius - Deflection;
+                rig.W.Velocity.Linear.Y = 0;
+                rig.W.Velocity.Angular = QuaternionEx.Transform(new Vector3(15 * MathF.Cos(angle) / (Radius - Deflection), 0, 0), steer);
+            });
+            rig.Step();
+            return rig.W.Velocity.Angular.Y - Vector3.Dot(QuaternionEx.Transform(new Vector3(15 * MathF.Cos(angle) / (Radius - Deflection), 0, 0), steer), Y);
+        }
+        float small = SteerRate(0.03f), large = SteerRate(0.25f), none = SteerRate(0), opposite = SteerRate(-0.03f);
+        output.WriteLine($"{none} {small} {opposite} {large}");
+        Assert.True(small < -0.01f, "The torque should turn the wheel back toward its direction of travel.");
+        InRange(-small * 0.95f, -small * 1.05f, opposite, "opposite angle");
+        Assert.True(MathF.Abs(large) < MathF.Abs(small) * 0.5f, "The torque should fade when the tire slides.");
+    }
+
+    [Theory]
+    [InlineData(true, 8, 1)]
+    [InlineData(false, 8, 1)]
+    [InlineData(true, 4, 8)]
+    [InlineData(false, 4, 8)]
+    public void HoldsStillOnASlope(bool sideways, int substeps, int iterations)
+    {
+        //23 degrees.
+        using var rig = new Rig(substeps: substeps, iterations: iterations, gravity: new Vector3(0, -MathF.Cos(0.4f), 0) * Gravity + (sideways ? X : Z) * (Gravity * MathF.Sin(0.4f)));
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+        KeepAwake(rig);
+        rig.Simulation.Solver.ApplyDescription(rig.Motor, new AngularAxisMotor { LocalAxisA = Y, Settings = new MotorSettings(1e6f, 0) });
+        rig.Run(2);
+        var position = rig.W.Pose.Position;
+        rig.Run(60);
+        var drift = (rig.W.Pose.Position - position).Length();
+        output.WriteLine($"{drift * 1000} mm");
+        InRange(0, 1e-3f, drift, "creep within a minute");
+    }
+
+    [Theory]
+    [InlineData(0.03f)]
+    [InlineData(0.08f)]
+    [InlineData(0.15f)]
+    public void KerbDoesNotReachTheAxleOrAddEnergy(float height)
+    {
+        foreach (var (dt, substeps, iterations) in new[] { (1 / 60f, 8, 1), (1 / 60f, 4, 1), (1 / 60f, 1, 8), (1 / 144f, 4, 8), (1 / 30f, 8, 1) })
+        {
+            foreach (var speed in new[] { 1f, 3, 10, 25, 50 })
+            {
+                using var rig = new Rig(dt, substeps, iterations);
+                rig.Ground();
+                rig.Static(new Box(4, 1, 100), new Vector3(0, height - 0.5f, 51));
+                rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+                Roll(rig, speed);
+                float initial = Energy(rig), highest = 0, distance = float.MaxValue;
+                rig.Run(2, () =>
+                {
+                    highest = MathF.Max(highest, Energy(rig));
+                    var position = rig.W.Pose.Position;
+                    distance = MathF.Min(distance, new Vector2(MathF.Max(0, 1 - position.Z), MathF.Max(0, position.Y - height)).Length());
+                });
+                output.WriteLine($"dt {dt:0.0000}, {substeps}/{iterations}, {speed} m/s: closest {distance:0.000} m, energy {initial:0} J, highest {highest:0} J, end {rig.W.Pose.Position}");
+                InRange(0, initial * 1.01f, highest, $"energy at {speed} m/s");
+                InRange(Radius * 0.4f, Radius, distance, $"distance from the axle at {speed} m/s");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0.05f)]
+    [InlineData(0.1f)]
+    [InlineData(2f)]
+    public void SidewallTakesSideHits(float height)
+    {
+        foreach (var speed in new[] { 4f, 10 })
+        {
+            using var rig = new Rig();
+            rig.Ground();
+            rig.Static(new Box(4, 4, 60), new Vector3(2.15f, height - 2, 0));
+            rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+            rig.C.Velocity.Linear = rig.W.Velocity.Linear = new Vector3(speed, 0, 0);
+            float initial = Energy(rig), highest = 0, intrusion = 0;
+            rig.Run(3, () =>
+            {
+                highest = MathF.Max(highest, Energy(rig));
+                intrusion = MathF.Max(intrusion, rig.W.Pose.Position.X + Width / 2 - 0.15f);
+            });
+            output.WriteLine($"{speed} m/s: intrusion {intrusion * 1000:0} mm, end {rig.W.Pose.Position}");
+            InRange(0, initial * 1.01f, highest, "energy");
+            if (height > 1)
+                InRange(0.002f, Width / 2, intrusion, "compression of the sidewall");
+            InRange(-20, 20, rig.W.Pose.Position.X, "end");
+        }
+    }
+
+    [Fact]
+    public void SmallThingsDontSlipBetweenTheCells()
+    {
+        foreach (var size in new[] { 0.01f, 0.02f, 0.05f })
+        {
+            for (int i = 0; i < 9; ++i)
+            {
+                //The wheel falls onto a pin and can't slide off.
+                using var rig = new Rig();
+                rig.Static(new Box(size, 0.4f, size), new Vector3(i % 3 * 0.023f, 0, i / 3 * 0.004f));
+                rig.AddWheel(new Vector3(0, Radius + 0.4f, 0));
+                rig.Tow(default);
+                rig.Simulation.Solver.ApplyDescription(rig.Motor, new AngularAxisMotor { LocalAxisA = Y, Settings = new MotorSettings(1e6f, 0) });
+                var closest = float.MaxValue;
+                rig.Run(4, () => closest = MathF.Min(closest, rig.W.Pose.Position.Y - 0.2f));
+                output.WriteLine($"pin {size} at {i}: closest {closest:0.000}, end {rig.W.Pose.Position.Y - 0.2f:0.000}");
+                InRange(Radius * 0.4f, Radius, closest, $"distance of pin {size} at {i} from the axle");
+                InRange(0, Radius + 0.21f, rig.W.Pose.Position.Y - 0.2f, "height after bouncing");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(3f)]
+    [InlineData(8f)]
+    public void BeamFromAboveMakesASecondPatch(float speed)
+    {
+        using var rig = new Rig();
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+        var beam = rig.Dynamic(new Box(2, 0.1f, 0.1f), new Vector3(0, 2 * Radius + 0.07f, 0), 200);
+        rig.Simulation.Bodies[beam].Velocity.Linear = new Vector3(0, -speed, 0);
+        var closest = float.MaxValue;
+        var opposite = false;
+        rig.Run(0.4f, () =>
+        {
+            closest = MathF.Min(closest, rig.Simulation.Bodies[beam].Pose.Position.Y - 0.05f - rig.W.Pose.Position.Y);
+            var forces = rig.Forces();
+            opposite |= forces.Count == 2 && Vector3.Dot(forces[0].NormalDirection, forces[1].NormalDirection) < -0.99f && forces[0].Normal > 100 && forces[1].Normal > 100;
+        });
+        output.WriteLine($"closest {closest}");
+        Assert.True(opposite, "The road and the beam should push in opposite directions.");
+        InRange(Radius * 0.55f, Radius, closest, "distance from the axle");
+    }
+
+    [Fact]
+    public void ConservesMomentum()
+    {
+        //Equal inertia about all axes makes angular momentum independent of how the bodies are oriented while they fly.
+        //Contacts keep their offsets for a whole timestep, so the timestep must be short for a precise comparison.
+        using var rig = new Rig(1 / 1000f, gravity: default(Vector3));
+        rig.AddWheel(default);
+        rig.Simulation.Bodies.Remove(rig.Carriage);
+        var box = rig.Dynamic(new Box(0.5f, 0.4f, 0.6f), new Vector3(0.12f, -0.1f, 1.2f), 50);
+        rig.W.LocalInertia = new BodyInertia { InverseMass = 1 / WheelMass, InverseInertiaTensor = new Symmetric3x3 { XX = 1, YY = 1, ZZ = 1 } };
+        rig.Simulation.Bodies[box].LocalInertia = new BodyInertia { InverseMass = 1 / 50f, InverseInertiaTensor = new Symmetric3x3 { XX = 0.5f, YY = 0.5f, ZZ = 0.5f } };
+        rig.W.Velocity.Angular = new Vector3(30, 1, 2);
+        rig.Simulation.Bodies[box].Velocity = new BodyVelocity(new Vector3(-0.3f, 0, -5), new Vector3(1, 2, 0.5f));
+        (Vector3 Linear, Vector3 Angular) Momentum()
+        {
+            BodyReference wheel = rig.W, other = rig.Simulation.Bodies[box];
+            return (wheel.Velocity.Linear * WheelMass + other.Velocity.Linear * 50,
+                wheel.Velocity.Angular + other.Velocity.Angular * 2 + Vector3.Cross(wheel.Pose.Position, wheel.Velocity.Linear) * WheelMass + Vector3.Cross(other.Pose.Position, other.Velocity.Linear) * 50);
+        }
+        var before = Momentum();
+        rig.Run(0.6f);
+        var after = Momentum();
+        output.WriteLine($"{before} {after}, wheel {rig.W.Velocity.Linear}");
+        Assert.True(rig.W.Velocity.Linear.Length() > 1, "They should have collided.");
+        InRange(0, 0.05f, (before.Linear - after.Linear).Length(), "change of linear momentum");
+        InRange(0, 0.3f, (before.Angular - after.Angular).Length(), "change of angular momentum");
+    }
+
+    [Fact]
+    public void RollsOverMeshesCompoundsAndRoundThings()
+    {
+        using var rig = new Rig();
+        const int size = 33;
+        var mesh = DemoMeshHelper.CreateDeformedPlane(size, size, (int x, int y) => new Vector3(x - 16, 0.15f * MathF.Sin(x * 0.7f) * MathF.Cos(y * 0.6f), y - 16), Vector3.One, rig.Pool);
+        rig.Simulation.Statics.Add(new StaticDescription(Vector3.Zero, rig.Simulation.Shapes.Add(mesh)));
+        rig.Static(new Cylinder(0.1f, 3), new RigidPose(new Vector3(0, 0, 3), QuaternionEx.CreateFromAxisAngle(Z, MathF.PI / 2)));
+        rig.Static(new Sphere(0.15f), new Vector3(0.1f, 0, 5));
+        rig.Static(new Capsule(0.1f, 2), new RigidPose(new Vector3(0, 0, 7), QuaternionEx.CreateFromAxisAngle(Z, 1.4f)));
+        rig.Pool.Take<CompoundChild>(2, out var children);
+        children[0] = new CompoundChild(new Vector3(-0.3f, 0, 0), rig.Simulation.Shapes.Add(new Box(0.5f, 0.2f, 0.5f)));
+        children[1] = new CompoundChild(new Vector3(0.3f, 0.05f, 0), rig.Simulation.Shapes.Add(new Box(0.5f, 0.2f, 0.5f)));
+        rig.Simulation.Statics.Add(new StaticDescription(new Vector3(0, 0, -3), rig.Simulation.Shapes.Add(new Compound(children))));
+        rig.AddWheel(new Vector3(0, 1, -8));
+        KeepAwake(rig);
+        rig.Simulation.Solver.ApplyDescription(rig.Motor, new AngularAxisMotor { LocalAxisA = Y, TargetVelocity = 12, Settings = new MotorSettings(1600, 1e-4f) });
+        var lowest = float.MaxValue;
+        rig.Run(8, () => lowest = MathF.Min(lowest, rig.W.Pose.Position.Y));
+        output.WriteLine($"end {rig.W.Pose.Position}, lowest {lowest}");
+        InRange(6, 16, rig.W.Pose.Position.Z, "distance");
+        InRange(0, 1, lowest, "lowest height");
+    }
+
+    [Fact]
+    public void ThreadsDontChangeTheResult()
+    {
+        Vector3 RunScene(int threads)
+        {
+            using var rig = new Rig(threads: threads);
+            rig.Simulation.Deterministic = true;
+            rig.Ground();
+            rig.Static(new Box(4, 1, 40), new Vector3(0, -0.42f, 21));
+            for (int i = 0; i < 12; ++i)
+            {
+                rig.AddWheel(new Vector3(0, Radius + 0.1f, i * -1.5f));
+                Roll(rig, 6);
+            }
+            rig.Run(2);
+            return rig.W.Pose.Position;
+        }
+        Assert.Equal(RunScene(1), RunScene(8));
+    }
+
+    [Fact]
+    public void BodiesAndTiresCanBeRemovedAnyTime()
+    {
+        using var rig = new Rig();
+        rig.Ground();
+        var plate = rig.Dynamic(new Box(2, 0.2f, 2), new Vector3(0, 0.1f, 0), 100);
+        rig.AddWheel(new Vector3(0, Radius + 0.2f, 0));
+        rig.Run(0.5f);
+        Assert.Single(rig.Forces());
+        rig.Simulation.Bodies.Remove(plate);
+        rig.Run(1);
+        InRange(0.29f, 0.31f, rig.W.Pose.Position.Y, "height after the plate is gone");
+        //Asleep or not, the constraints go away together with the tire. A rigid cylinder remains.
+        rig.Run(10);
+        rig.Tires.Remove(rig.Wheel);
+        rig.Simulation.Awakener.AwakenBody(rig.Wheel);
+        rig.Run(1);
+        InRange(0.31f, 0.33f, rig.W.Pose.Position.Y, "height of the rigid wheel");
+        rig.Simulation.Bodies.Remove(rig.Wheel);
+        rig.Run(0.1f);
+    }
+
+    [Fact]
+    public void SurvivesAbuse()
+    {
+        var random = new Random(5);
+        foreach (var (dt, substeps, iterations) in new[] { (1 / 60f, 8, 1), (1 / 60f, 1, 4), (1 / 30f, 2, 2), (1 / 144f, 4, 8) })
+        {
+            using var rig = new Rig(dt, substeps, iterations);
+            rig.Ground();
+            for (int i = 0; i < 4; ++i)
+                rig.Static(new Box(24, 6, 1), new RigidPose(QuaternionEx.Transform(new Vector3(0, 2, 6), QuaternionEx.CreateFromAxisAngle(Y, i * MathF.PI / 2)), QuaternionEx.CreateFromAxisAngle(Y, i * MathF.PI / 2)));
+            for (int i = 0; i < 12; ++i)
+                rig.Static(new Box(0.3f, 0.2f, 0.4f), new RigidPose(new Vector3(random.NextSingle() * 8 - 4, 0, random.NextSingle() * 8 - 4), QuaternionEx.CreateFromAxisAngle(Y, i)));
+            for (int i = 0; i < 20; ++i)
+                rig.Dynamic(new Box(0.2f, 0.3f, 0.25f), new Vector3(random.NextSingle() * 8 - 4, 1, random.NextSingle() * 8 - 4), MathF.Pow(10, random.NextSingle() * 3 - 1));
+            var wheels = new List<BodyHandle>();
+            for (int i = 0; i < 16; ++i)
+            {
+                //Loose wheels that tumble, hit each other and get kicked around.
+                var wheel = rig.Dynamic(new Cylinder(Radius, Width), new Vector3(i % 4 * 2 - 3, 1.5f, i / 4 * 2 - 3), WheelMass);
+                rig.Tires.Add(wheel, TireDescription.Create(Radius, Width, i % 2 == 0 ? Load : 200, Deflection));
+                wheels.Add(wheel);
+            }
+            var fastest = 0f;
+            for (int kick = 0; kick < 15; ++kick)
+            {
+                foreach (var wheel in wheels)
+                {
+                    rig.Simulation.Awakener.AwakenBody(wheel);
+                    rig.Simulation.Bodies[wheel].Velocity = new BodyVelocity(
+                        new Vector3(random.NextSingle() - 0.5f, random.NextSingle() * 0.2f, random.NextSingle() - 0.5f) * 30, new Vector3(random.NextSingle() - 0.5f, random.NextSingle() - 0.5f, random.NextSingle() - 0.5f) * 100);
+                }
+                rig.Run(1, () =>
+                {
+                    foreach (var wheel in wheels)
+                        fastest = MathF.Max(fastest, rig.Simulation.Bodies[wheel].Velocity.Linear.Length());
+                });
+            }
+            //Nothing may gain energy once the kicks are over. Wheels are free to keep rolling.
+            var energy = Energy(rig);
+            var highest = 0f;
+            rig.Run(6, () => highest = MathF.Max(highest, Energy(rig)));
+            var below = 0;
+            foreach (var wheel in wheels)
+            {
+                var body = rig.Simulation.Bodies[wheel];
+                Assert.True(float.IsFinite(body.Pose.Position.LengthSquared() + body.Velocity.Angular.LengthSquared()));
+                if (body.Pose.Position.Y < 0)
+                    ++below;
+            }
+            output.WriteLine($"dt {dt:0.0000}, {substeps}/{iterations}: fastest {fastest:0.0}, energy {energy:0}, then at most {highest:0}, end {Energy(rig):0}, below the ground {below}");
+            InRange(0, 40, fastest, "fastest wheel");
+            InRange(0, energy * 1.02f, highest, "energy after the last kick");
+            Assert.Equal(0, below);
+        }
+    }
+
+    static Rig CreateSleepingWheel(int threads)
+    {
+        var rig = new Rig(threads: threads);
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+        rig.Run(5);
+        Assert.False(rig.W.Awake);
+        return rig;
+    }
+
+    /// <summary>
+    /// Regular contacts wake sleeping bodies up. The contacts of a soft tire never become regular constraints, so it has to do that on its own.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0, 1)]
+    [InlineData(1, 0, 4)]
+    [InlineData(0, 1, 1)]
+    [InlineData(0, 1, 4)]
+    public void ImpactWakesASleepingWheel(float x, float y, int threads)
+    {
+        var direction = new Vector3(x, y, 0);
+        var surface = x > 0 ? Width * 0.5f : Radius;
+        const float halfSize = 0.1f;
+        (float Deepest, Vector3 Velocity) Hit(bool asleep)
+        {
+            using var rig = CreateSleepingWheel(threads);
+            var offset = direction * (surface + halfSize + 0.3f) + (x > 0 ? new Vector3(0, Radius * 0.75f, 0) : default);
+            var box = rig.Dynamic(new Box(halfSize * 2, halfSize * 2, halfSize * 2), rig.W.Pose.Position + offset, 5);
+            rig.Simulation.Bodies[box].Velocity.Linear = direction * -5;
+            if (!asleep)
+                rig.Simulation.Awakener.AwakenBody(rig.Wheel);
+            var deepest = float.MinValue;
+            rig.Run(0.2f, () => deepest = MathF.Max(deepest, surface + halfSize - Vector3.Dot(rig.Simulation.Bodies[box].Pose.Position - rig.W.Pose.Position, direction)));
+            Assert.True(rig.W.Awake, "The wheel slept through the impact.");
+            var velocity = rig.Simulation.Bodies[box].Velocity.Linear;
+            //Everything calms down again, and stays that way.
+            rig.Run(15);
+            Assert.False(rig.Simulation.Bodies[box].Awake);
+            rig.Run(3, () => Assert.False(rig.W.Awake));
+            return (deepest, velocity);
+        }
+        var expected = Hit(false);
+        var actual = Hit(true);
+        output.WriteLine($"awake: {expected}, asleep: {actual}");
+        InRange(0, 0.03f, actual.Deepest, "depth of the impact");
+        InRange(expected.Deepest - 0.002f, expected.Deepest + 0.002f, actual.Deepest, "depth of the impact");
+        InRange(0, 0.1f, Vector3.Distance(expected.Velocity, actual.Velocity), "difference of the velocities after the impact");
+    }
+
+    [Fact]
+    public void ThingsThatPassByDontWakeASleepingWheel()
+    {
+        using var rig = CreateSleepingWheel(1);
+        var box = rig.Dynamic(new Box(0.2f, 0.2f, 0.2f), new Vector3(Width * 0.5f + 0.13f, 0.3f, -2), 5);
+        rig.Simulation.Bodies[box].Velocity.Linear = new Vector3(0, 2, 8);
+        rig.Run(0.4f, () => Assert.False(rig.W.Awake));
+        Assert.True(rig.Simulation.Bodies[box].Pose.Position.Z > 1);
+    }
+}

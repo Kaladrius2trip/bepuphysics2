@@ -151,6 +151,8 @@ namespace DemoTests
             Test<PlanetaryGearConstraint>(pool, random, 3);
             Test<Differential>(pool, random, 4);
             Test<DifferentialMotor>(pool, random, 3);
+            Test<TireContact>(pool, random, 2);
+            Test<TireContactOneBody>(pool, random, 1);
 
             pool.Clear();
         }

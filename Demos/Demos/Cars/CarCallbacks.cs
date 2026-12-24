@@ -13,11 +13,23 @@ public struct CarBodyProperties
 }
 
 /// <summary>
+/// Lets callbacks refer to <see cref="Tires"/> that are created after them.
+/// </summary>
+public sealed class TiresReference
+{
+    public Tires Value;
+}
+
+/// <summary>
 /// For the car demo, we want both wheel-body collision filtering and different friction for wheels versus the car body.
 /// </summary>
 public struct CarCallbacks : INarrowPhaseCallbacks
 {
     public CollidableProperty<CarBodyProperties> Properties;
+    /// <summary>
+    /// Optional holder of a <see cref="Tires"/> instance. It needs the simulation that these callbacks are created for, so it can only be filled in afterwards.
+    /// </summary>
+    public TiresReference Tires;
     public void Initialize(Simulation simulation)
     {
         Properties.Initialize(simulation);
@@ -51,7 +63,8 @@ public struct CarCallbacks : INarrowPhaseCallbacks
         }
         pairMaterial.MaximumRecoveryVelocity = 2f;
         pairMaterial.SpringSettings = new SpringSettings(30, 1);
-        return true;
+        //Soft tires create their own constraints.
+        return Tires?.Value == null || !Tires.Value.TryReport(workerIndex, pair, ref manifold, pairMaterial.FrictionCoefficient);
     }
 
 
