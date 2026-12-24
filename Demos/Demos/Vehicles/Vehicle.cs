@@ -58,6 +58,12 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     public abstract ReadOnlySpan<VehicleView> Views { get; }
 
     /// <summary>
+    /// Solver settings and duration of the timesteps that the scene needs while this vehicle moves. A single setting applies to the whole simulation.
+    /// </summary>
+    public virtual SolveDescription SolveDescription => KinematicRcCar.SolveDescription;
+    public virtual float StepDuration => 1 / 144f;
+
+    /// <summary>
     /// Speed over the ground in the direction in which the vehicle points.
     /// </summary>
     public float Speed => Vector3.Dot(Body.Velocity.Linear, QuaternionEx.Transform(Vector3.UnitZ, Body.Pose.Orientation));
@@ -99,7 +105,8 @@ public abstract class Vehicle(Simulation simulation, Tires tires, Course course)
     /// <summary>
     /// Lines of text about the vehicle and its keys.
     /// </summary>
-    public abstract void GetStatus(List<string> lines);
+    /// <param name="stepDuration">Duration of the scene's current timesteps, which can change while the vehicle sleeps.</param>
+    public abstract void GetStatus(List<string> lines, float stepDuration);
     /// <summary>
     /// Calls a function for every label of a view, with a point relative to <see cref="GetViewPose"/>.
     /// </summary>

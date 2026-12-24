@@ -14,7 +14,8 @@ namespace Demos.Demos.Cars;
 /// </summary>
 public sealed class RcCarModel
 {
-    static readonly Vector3 red = new(0.62f, 0.02f, 0.015f), aluminium = new(0.42f, 0.44f, 0.47f), steel = new(0.6f, 0.62f, 0.65f), black = new(0.02f), darkGray = new(0.07f);
+    public static readonly Vector3 Red = new(0.62f, 0.02f, 0.015f), Blue = new(0.02f, 0.1f, 0.6f);
+    static readonly Vector3 aluminium = new(0.42f, 0.44f, 0.47f), steel = new(0.6f, 0.62f, 0.65f), black = new(0.02f), darkGray = new(0.07f);
     static readonly Vector3 battery = new(0.03f, 0.06f, 0.3f), heatsink = new(0.04f, 0.2f, 0.7f), yellow = new(0.95f, 0.55f, 0.02f), orange = new(0.9f, 0.2f, 0.02f), green = new(0.08f, 0.5f, 0.12f);
 
     const float GearScale = 0.35f;
@@ -79,7 +80,7 @@ public sealed class RcCarModel
         return builder.Build(pool);
     }
 
-    public RcCarModel(RcCarBase car, Simulation simulation, BufferPool pool)
+    public RcCarModel(RcCarBase car, Simulation simulation, BufferPool pool, Vector3 paint)
     {
         this.car = car;
         this.simulation = simulation;
@@ -87,8 +88,8 @@ public sealed class RcCarModel
         gears = new DifferentialGears(pool);
         tire = new SoftTireModel(car.CreateTireDescription());
 
-        chassis = BuildChassis().Build(pool);
-        cage = BuildCage().Build(pool);
+        chassis = BuildChassis(paint).Build(pool);
+        cage = BuildCage(paint).Build(pool);
         rim = BuildRim(RcCar.WheelRadius * 0.65f, RcCar.WheelWidth * 0.5f, 10, steel).Build(pool);
 
         for (int i = 0; i < 4; ++i)
@@ -169,7 +170,7 @@ public sealed class RcCarModel
         links = new LinkModel(pool);
     }
 
-    static PaintedMesh.Builder BuildChassis()
+    static PaintedMesh.Builder BuildChassis(Vector3 paint)
     {
         var builder = new PaintedMesh.Builder();
         builder.AddBox(aluminium, new(0, -0.32f, 0), new(1.5f, 0.05f, 1.9f));
@@ -195,7 +196,7 @@ public sealed class RcCarModel
         builder.AddBox(yellow, new(-0.53f, -0.155f, 0.05f), new(0.35f, 0.29f, 0.12f));
         //Servo.
         builder.AddBox(black, new(0.51f, -0.13f, 0.27f), new(0.2f, 0.34f, 0.42f));
-        builder.AddBox(red, new(0.51f, -0.05f, 0.27f), new(0.21f, 0.05f, 0.43f));
+        builder.AddBox(paint, new(0.51f, -0.05f, 0.27f), new(0.21f, 0.05f, 0.43f));
         //Speed controller.
         builder.AddBox(black, new(0.45f, -0.22f, -0.5f), new(0.42f, 0.16f, 0.5f));
         for (int i = 0; i < 7; ++i)
@@ -203,7 +204,7 @@ public sealed class RcCarModel
         //Motor.
         var motorStart = motorAxle - new Vector3(0, 0, 0.1f);
         builder.AddTube(steel, motorStart, motorStart - new Vector3(0, 0, 0.55f), 0.18f, 20);
-        builder.AddTube(red, motorStart - new Vector3(0, 0, 0.12f), motorStart - new Vector3(0, 0, 0.42f), 0.186f, 20);
+        builder.AddTube(paint, motorStart - new Vector3(0, 0, 0.12f), motorStart - new Vector3(0, 0, 0.42f), 0.186f, 20);
         builder.AddBox(darkGray, new(motorAxle.X, -0.11f, motorAxle.Z - 0.12f), new(0.3f, 0.4f, 0.04f));
         //Axles of the cranks.
         for (int i = -1; i <= 1; i += 2)
@@ -211,26 +212,26 @@ public sealed class RcCarModel
         return builder;
     }
 
-    static PaintedMesh.Builder BuildCage()
+    static PaintedMesh.Builder BuildCage(Vector3 paint)
     {
         var builder = new PaintedMesh.Builder();
         foreach (var (a, b) in RcCar.CageTubes)
         {
-            builder.AddTube(red, a, b, RcCar.CageRadius);
-            builder.AddBall(red, a, RcCar.CageRadius);
-            builder.AddBall(red, b, RcCar.CageRadius);
+            builder.AddTube(paint, a, b, RcCar.CageRadius);
+            builder.AddBall(paint, a, RcCar.CageRadius);
+            builder.AddBall(paint, b, RcCar.CageRadius);
         }
         //Nose and bumper.
-        builder.AddBox(red, new(0, 0.08f, 2.15f), new(0.62f, 0.05f, 0.36f), QuaternionEx.CreateFromAxisAngle(Vector3.UnitX, 0.5f));
-        builder.AddBox(red, new(0, -0.14f, 2.22f), new(0.7f, 0.24f, 0.06f));
+        builder.AddBox(paint, new(0, 0.08f, 2.15f), new(0.62f, 0.05f, 0.36f), QuaternionEx.CreateFromAxisAngle(Vector3.UnitX, 0.5f));
+        builder.AddBox(paint, new(0, -0.14f, 2.22f), new(0.7f, 0.24f, 0.06f));
         for (int i = -1; i <= 1; i += 2)
         {
             builder.AddTube(black, new(0.25f * i, -0.3f, 1.85f), new(0.25f * i, -0.2f, 2.2f), 0.03f);
             //Wing with its end plates and struts.
-            builder.AddBox(red, new(0.8f * i, 1.1f, -2.15f), new(0.03f, 0.26f, 0.56f));
+            builder.AddBox(paint, new(0.8f * i, 1.1f, -2.15f), new(0.03f, 0.26f, 0.56f));
             builder.AddTube(black, new(0.3f * i, 0.62f, -1.82f), new(0.3f * i, 1.1f, -2.1f), 0.025f);
         }
-        builder.AddBox(red, new(0, 1.12f, -2.15f), new(1.6f, 0.035f, 0.5f), QuaternionEx.CreateFromAxisAngle(Vector3.UnitX, -0.12f));
+        builder.AddBox(paint, new(0, 1.12f, -2.15f), new(1.6f, 0.035f, 0.5f), QuaternionEx.CreateFromAxisAngle(Vector3.UnitX, -0.12f));
         return builder;
     }
 

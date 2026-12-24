@@ -16,14 +16,15 @@ using OpenTK.Input;
 namespace Demos.Demos;
 
 /// <summary>
-/// One scene with all vehicles, between which the player can switch: the remote controlled car on its <see cref="RcTrack"/>, the tractor next to the stands of <see cref="DifferentialSandboxDemo"/>,
+/// One scene with all vehicles, between which the player can switch: both versions of the remote controlled car on their <see cref="RcTrack"/>, the tractor next to the stands of <see cref="DifferentialSandboxDemo"/>,
 /// a monster truck with an <see cref="Arena"/> of its own, and another one that pulls a <see cref="Trailer"/> with crates. One unit is 10 cm, so the small car really is small beside the others.
 /// </summary>
 public class VehicleParkDemo : Demo
 {
-    public const float StepDuration = 1 / 144f;
-    //The same solver settings as for the remote controlled car. None of the vehicles needs more.
-    public static SolveDescription SolveDescription => KinematicRcCar.SolveDescription;
+    /// <summary>
+    /// Duration of the current timesteps. The remote controlled car that consists only of constraints needs shorter ones than everything else.
+    /// </summary>
+    public float StepDuration { get; private set; }
 
     //The joints would hide the vehicles.
     public override bool ShowConstraintsByDefault => false;
@@ -53,7 +54,7 @@ public class VehicleParkDemo : Demo
     int frameCount, stepCount;
 
     /// <summary>
-    /// The remote controlled car, the tractor, the monster truck and the one with the trailer.
+    /// The optimized remote controlled car, the tractor, the monster truck, the one with the trailer, and the remote controlled car that consists only of constraints.
     /// </summary>
     public ReadOnlySpan<Vehicle> Vehicles => vehicles;
     public Vehicle ActiveVehicle => vehicles[active];
@@ -98,7 +99,8 @@ public class VehicleParkDemo : Demo
     {
         properties = new CollidableProperty<CarBodyProperties>();
         var tiresReference = new TiresReference();
-        Simulation = Simulation.Create(BufferPool, new CarCallbacks { Properties = properties, Tires = tiresReference }, new DemoPoseIntegratorCallbacks(new Vector3(0, -RcCar.Gravity, 0)), SolveDescription);
+        Simulation = Simulation.Create(BufferPool, new CarCallbacks { Properties = properties, Tires = tiresReference }, new DemoPoseIntegratorCallbacks(new Vector3(0, -RcCar.Gravity, 0)), KinematicRcCar.SolveDescription);
+        StepDuration = 1 / 144f;
         tiresReference.Value = tires = new Tires(Simulation) { RecordPressures = true };
         track = new RcTrack(Simulation, BufferPool);
         arena = new Arena(Simulation, BufferPool, properties);
@@ -107,10 +109,11 @@ public class VehicleParkDemo : Demo
         placeFinder = new PlaceFinder(Simulation, BufferPool);
         vehicles =
         [
-            new RcCarVehicle(Simulation, BufferPool, properties, tires),
+            new KinematicRcCarVehicle(Simulation, BufferPool, properties, tires),
             new TractorVehicle(Simulation, BufferPool, properties, tires),
             new MonsterTruckVehicle(Simulation, BufferPool, properties, tires),
-            new TruckWithTrailerVehicle(Simulation, BufferPool, properties, tires)
+            new TruckWithTrailerVehicle(Simulation, BufferPool, properties, tires),
+            new ConstrainedRcCarVehicle(Simulation, BufferPool, properties, tires)
         ];
         //The first frame can be too short for a timestep.
         foreach (var vehicle in vehicles)
@@ -127,11 +130,34 @@ public class VehicleParkDemo : Demo
     }
 
     /// <summary>
+    /// Uses the settings of the vehicle that needs the most precise simulation of those that move.
+    /// </summary>
+    void UpdateStepSettings()
+    {
+        var most = ActiveVehicle;
+        foreach (var vehicle in vehicles)
+        {
+            if (vehicle.Body.Awake && vehicle.StepDuration < most.StepDuration)
+                most = vehicle;
+        }
+        var settings = most.SolveDescription;
+        var solver = Simulation.Solver;
+        if (StepDuration == most.StepDuration && solver.SubstepCount == settings.SubstepCount && solver.VelocityIterationCount == settings.VelocityIterationCount)
+            return;
+        //Resting vehicles stand on the impulses of their last substep. A shorter substep needs smaller ones for the same forces.
+        solver.ScaleAccumulatedImpulses(most.StepDuration / settings.SubstepCount / (StepDuration / solver.SubstepCount));
+        StepDuration = tires.TimestepDuration = most.StepDuration;
+        solver.SubstepCount = settings.SubstepCount;
+        solver.VelocityIterationCount = settings.VelocityIterationCount;
+    }
+
+    /// <summary>
     /// Lets the player take over another vehicle. The last one brakes, stops and falls asleep.
     /// </summary>
     public void SwitchTo(int index, Camera camera)
     {
         active = index;
+        UpdateStepSettings();
         Touring = false;
         followVehicle = true;
         SetView(camera, 0);
@@ -176,10 +202,15 @@ public class VehicleParkDemo : Demo
     }
 
     /// <summary>
-    /// Lets the active vehicle drive on its own, from where it is.
+    /// Lets the active vehicle drive on its own, from where it is. Another vehicle that was left on the same course is parked beside it first.
     /// </summary>
     public void StartTour()
     {
+        foreach (var vehicle in vehicles)
+        {
+            if (vehicle != ActiveVehicle && vehicle.Course == ActiveVehicle.Course)
+                Park(vehicle);
+        }
         Touring = true;
         TourDistance = stuckTime = 0;
         courseDistance = ActiveVehicle.Course.FindDistance(ActiveVehicle.Body.Pose.Position, 0, ActiveVehicle.Course.Length, 1);
@@ -199,10 +230,35 @@ public class VehicleParkDemo : Demo
 
     void PlaceOnCourse(Vehicle vehicle)
     {
-        vehicle.Place(placeFinder.Find(vehicle, vehicles, ref courseDistance));
+        Place(vehicle, placeFinder.Find(vehicle, vehicles, ref courseDistance));
+    }
+
+    void Place(Vehicle vehicle, in RigidPose pose)
+    {
+        vehicle.Place(pose);
         poses.Clear();
         vehicle.RecordPoses();
         Interpolate(1);
+    }
+
+    /// <summary>
+    /// Brings a vehicle back to where it stood at the start, or to the place of the active one if that is taken. Otherwise, the active vehicle would run into it.
+    /// If both places are taken, it stays where it is, and the active vehicle is put back past it when it gets stuck.
+    /// </summary>
+    void Park(Vehicle vehicle)
+    {
+        RigidPose own = vehicle.Bodies[0].Pose, active = ActiveVehicle.Bodies[0].Pose, current = vehicle.Body.Pose;
+        bool IsAt(in RigidPose place)
+        {
+            var offset = current.Position - place.Position;
+            return offset.LengthSquared() < 0.09f && Vector3.Dot(QuaternionEx.Transform(Vector3.UnitZ, current.Orientation), QuaternionEx.Transform(Vector3.UnitZ, place.Orientation)) > 0.98f;
+        }
+        if (IsAt(own) || IsAt(active))
+            return;
+        if (placeFinder.IsFree(vehicle, vehicles, own))
+            Place(vehicle, own);
+        else if (placeFinder.IsFree(vehicle, vehicles, active))
+            Place(vehicle, active);
     }
 
     //Pure pursuit: steer along the circle through a point ahead on the line.
@@ -336,6 +392,9 @@ public class VehicleParkDemo : Demo
         var start = Stopwatch.GetTimestamp();
         while (accumulator >= StepDuration)
         {
+            UpdateStepSettings();
+            if (accumulator < StepDuration)
+                break;
             accumulator -= StepDuration;
             var stepStart = Stopwatch.GetTimestamp();
             Step();
@@ -431,13 +490,13 @@ public class VehicleParkDemo : Demo
     {
         var vehicle = ActiveVehicle;
         lines.Clear();
-        lines.Add($"{vehicle.Name}, {MathF.Abs(vehicle.Speed) * 0.36f:0} km/h{(Touring ? ", drives on its own" : "")}{(vehicle.Body.Awake ? "" : ", asleep")}. 1: RC car, 2: tractor, 3: monster truck, 4: truck with trailer, N: next.");
+        lines.Add($"{vehicle.Name}, {MathF.Abs(vehicle.Speed) * 0.36f:0} km/h{(Touring ? ", drives on its own" : "")}{(vehicle.Body.Awake ? "" : ", asleep")}. 1: optimized RC car, 2: tractor, 3: monster truck, 4: truck with trailer, 5: RC car of constraints, N: next.");
         lines.Add("Arrow keys: drive and steer, Space: brake, R: back onto the wheels, T: drive the course on its own, X: repair the cars and the wall.");
         lines.Add($"C: camera follows or flies freely, V: next view (now {(followVehicle ? vehicle.Views[view].Name : "free")}), B: body, F: tires (now {(vehicle.Soft ? "soft" : "rigid")}), H: labels, P: speed of time (now {(speedIndex == 0 ? "real" : $"{speeds[speedIndex]:0.##} of real")}).");
 #if OPENGL
         lines.Add($"M: look of the tires (now {tireLooks[tireLook]}).");
 #endif
-        vehicle.GetStatus(lines);
+        vehicle.GetStatus(lines, StepDuration);
         lines.Add($"{displayedFrameRate:0} frames per second, {displayedTimeRatio:0.00} s simulated per real second, {displayedStepTime:0.00} ms per timestep, {Simulation.Bodies.ActiveSet.Count} bodies awake.");
         var y = renderer.Surface.Resolution.Y - 18f - 22 * lines.Count;
         foreach (var line in lines)
