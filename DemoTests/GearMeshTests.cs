@@ -108,4 +108,33 @@ public class GearMeshTests
         Assert.True(MathF.Abs(slip) < 0.01f, $"The gears slipped by {slip} rad.");
         Assert.True(MathF.Abs(description.PhaseError) < 0.1f, $"The gears are {description.PhaseError} rad out of phase.");
     }
+
+    /// <summary>
+    /// A velocity that is changed between timesteps says nothing about how far the shaft has already turned.
+    /// </summary>
+    [Theory]
+    [InlineData(60)]
+    [InlineData(120)]
+    [InlineData(-120)]
+    [InlineData(320)]
+    public void ChangingTheSpeedOfAShaftDoesNotChangeItsPhase(float speed)
+    {
+        using var rig = new ShaftRig(1);
+        var solver = rig.Simulation.Solver;
+        BodyHandle a = rig.Shaft(1), b = rig.Shaft(1), c = rig.Shaft(1), d = rig.Shaft(1), carrier = rig.Shaft(1);
+        var springs = new SpringSettings(5, 1);
+        var gear = solver.Add(a, b, new GearConstraint { LocalAxisA = X, LocalAxisB = X, Ratio = 1, SpringSettings = springs });
+        var planetaryGear = solver.Add(c, d, carrier, new PlanetaryGearConstraint { LocalAxisA = X, LocalAxisB = X, LocalAxisC = X, TeethA = 1, TeethB = 1, SpringSettings = springs });
+        foreach (var shaft in new[] { a, b, c, d, carrier })
+            rig.Simulation.Bodies[shaft].Velocity.Angular = X * speed;
+        rig.Run(0.5f);
+        rig.Simulation.Bodies[a].Velocity.Angular = default;
+        rig.Simulation.Bodies[carrier].Velocity.Angular = default;
+        rig.Run(Dt);
+        solver.GetDescription(gear, out GearConstraint gearDescription);
+        solver.GetDescription(planetaryGear, out PlanetaryGearConstraint planetaryDescription);
+        output.WriteLine($"phase errors {gearDescription.PhaseError}, {planetaryDescription.PhaseError}");
+        Assert.InRange(gearDescription.PhaseError, -0.01f, 0.01f);
+        Assert.InRange(planetaryDescription.PhaseError, -0.01f, 0.01f);
+    }
 }

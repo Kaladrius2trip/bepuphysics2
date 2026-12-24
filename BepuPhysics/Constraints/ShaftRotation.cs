@@ -23,14 +23,25 @@ namespace BepuPhysics.Constraints
         }
 
         /// <summary>
+        /// Adds the whole number of revolutions that brings a turn closest to the expected one.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<float> AddRevolutions(in Vector<float> turn, in Vector<float> expectedTurn) =>
+            turn + new Vector<float>(MathHelper.TwoPi) * Vector.Floor((expectedTurn - turn) * new Vector<float>(1f / MathHelper.TwoPi) + new Vector<float>(0.5f));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<int> IsClose(in Vector<float> turn, in Vector<float> expectedTurn) => Vector.LessThanOrEqual(Vector.Abs(turn - expectedTurn), Vector<float>.One);
+
+        /// <summary>
         /// Computes the turn of a shaft about its axis since the previous call, and stores the current orientation for the next one.
         /// </summary>
         /// <param name="orientation">Orientation of the shaft, relative to whatever its rotation is measured against.</param>
         /// <param name="axis">Spin axis of the shaft in the same space as <paramref name="orientation"/>'s result.</param>
-        /// <param name="expectedTurn">Turn predicted from velocity. Resolves which whole number of turns took place at very high speeds.</param>
+        /// <param name="solvedTurn">Turn predicted from the velocity at the end of the previous solve, which is what moved the shaft. Resolves which whole number of turns took place at very high speeds.</param>
+        /// <param name="currentTurn">Turn predicted from the current velocity. Only used if the shaft did not move like <paramref name="solvedTurn"/>, because other constraints changed its velocity after that solve.</param>
         /// <param name="previousOrientation">Orientation from the previous call. All zeroes if there was no previous call.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static Vector<float> MeasureTurn(in QuaternionWide orientation, in Vector3Wide axis, in Vector<float> expectedTurn, ref QuaternionWide previousOrientation)
+        public static Vector<float> MeasureTurn(in QuaternionWide orientation, in Vector3Wide axis, in Vector<float> solvedTurn, in Vector<float> currentTurn, ref QuaternionWide previousOrientation)
         {
             QuaternionWide.Conjugate(previousOrientation, out var inversePrevious);
             QuaternionWide.ConcatenateWithoutOverlap(inversePrevious, orientation, out var change);
@@ -61,10 +72,12 @@ namespace BepuPhysics.Constraints
             var turn = new Vector<float>(2f) * Vector.ConditionalSelect(Vector.LessThan(sine, Vector<float>.Zero), -halfTurn, halfTurn);
 
             //The orientations only determine the turn up to whole revolutions.
-            turn += new Vector<float>(MathHelper.TwoPi) * Vector.Floor((expectedTurn - turn) * new Vector<float>(1f / MathHelper.TwoPi) + new Vector<float>(0.5f));
-            //A large mismatch means the body was moved from the outside rather than by its own velocity. That should not wind up the gears.
-            var wasTeleported = Vector.GreaterThan(Vector.Abs(turn - expectedTurn), Vector<float>.One);
-            turn = Vector.ConditionalSelect(wasTeleported, expectedTurn, turn);
+            var turnLikeSolved = AddRevolutions(turn, solvedTurn);
+            var turnLikeCurrent = AddRevolutions(turn, currentTurn);
+            //The current velocity alone is not enough: if something from the outside changed it since the last timestep, it says nothing about how the shaft got here.
+            //If the shaft moved like neither of them, it was moved from the outside rather than by its own velocity. That should not wind up the gears.
+            turn = Vector.ConditionalSelect(IsClose(turnLikeSolved, solvedTurn), turnLikeSolved,
+                Vector.ConditionalSelect(IsClose(turnLikeCurrent, currentTurn), turnLikeCurrent, solvedTurn));
             return Vector.ConditionalSelect(hasPrevious, turn, Vector<float>.Zero);
         }
     }
