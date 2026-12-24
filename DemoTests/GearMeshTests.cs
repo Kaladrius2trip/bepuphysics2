@@ -147,6 +147,10 @@ public class GearMeshTests
     [InlineData(-60, 30)]
     [InlineData(5, 120)]
     [InlineData(200, 150)]
+    [InlineData(5, 200)]
+    [InlineData(-5, 200)]
+    [InlineData(1, 370)]
+    [InlineData(5, 900)]
     public void SwingingAShaftDoesNotChangeItsPhase(float spin, float swing)
     {
         using var rig = new ShaftRig(1);
