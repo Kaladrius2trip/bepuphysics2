@@ -14,8 +14,8 @@ namespace Demos.Demos.Cars;
 
 /// <summary>
 /// Two cars whose rear axles are driven through the physics differential constraints (see <see cref="RearDifferentialCar"/>).
-/// The left car has an OPEN differential, the right car a LOCKED axle; on both, the right rear wheel sits on a low-friction
-/// patch. Hold W to drive (S to reverse). The open car's slippery wheel spins away while the car barely moves - the classic
+/// The left car has an OPEN differential, the right car a LOCKED axle; on both, the right rear wheel has very little
+/// friction. Hold W to drive (S to reverse). The open car's slippery wheel spins away while the car barely moves - the classic
 /// "one wheel on ice" - whereas the locked car drives off the gripping wheel. The live readout shows each car's rear wheel
 /// speeds so the difference is obvious even before they pull apart.
 /// </summary>
@@ -44,8 +44,10 @@ public class DifferentialCarDemo : Demo
         var wheelShapeIndex = Simulation.Shapes.Add(wheelShape);
 
         const float slip = 0.05f;
-        openCar = RearDifferentialCar.Add(Simulation, properties, new RigidPose(new Vector3(-4, 1.2f, 0), Quaternion.Identity), false, slip, bodyShapeIndex, bodyInertia, wheelShapeIndex, wheelInertia);
-        lockedCar = RearDifferentialCar.Add(Simulation, properties, new RigidPose(new Vector3(4, 1.2f, 0), Quaternion.Identity), true, slip, bodyShapeIndex, bodyInertia, wheelShapeIndex, wheelInertia);
+        //The cars face away from the camera.
+        var orientation = QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+        openCar = RearDifferentialCar.Add(Simulation, properties, new RigidPose(new Vector3(-4, 1.2f, 0), orientation), false, slip, bodyShapeIndex, bodyInertia, wheelShapeIndex, wheelInertia);
+        lockedCar = RearDifferentialCar.Add(Simulation, properties, new RigidPose(new Vector3(4, 1.2f, 0), orientation), true, slip, bodyShapeIndex, bodyInertia, wheelShapeIndex, wheelInertia);
 
         Simulation.Statics.Add(new StaticDescription(new Vector3(0, -0.5f, 0), Simulation.Shapes.Add(new Box(2000, 1, 2000))));
     }
@@ -61,12 +63,7 @@ public class DifferentialCarDemo : Demo
         base.Update(window, camera, input, dt);
     }
 
-    float WheelSpin(BodyHandle wheel)
-    {
-        var b = Simulation.Bodies[wheel];
-        QuaternionEx.TransformUnitY(b.Pose.Orientation, out var axis);
-        return Vector3.Dot(b.Velocity.Angular, axis);
-    }
+    float WheelSpin(in WheelHandles wheel) => RearDifferentialCar.GetWheelSpeed(Simulation, wheel);
 
     public override void Render(Renderer renderer, Camera camera, Input input, TextBuilder text, Font font)
     {
@@ -82,8 +79,8 @@ public class DifferentialCarDemo : Demo
             y += 22;
         }
         Line("Rear-axle differential. Hold W to drive (S reverse). Right rear wheel of each car is on ice.");
-        Line($"OPEN   diff  - rear wheels: left {WheelSpin(openCar.Car.BackLeftWheel.Wheel):0.0}  right {WheelSpin(openCar.Car.BackRightWheel.Wheel):0.0}  (slip wheel spins, car stalls)");
-        Line($"LOCKED axle  - rear wheels: left {WheelSpin(lockedCar.Car.BackLeftWheel.Wheel):0.0}  right {WheelSpin(lockedCar.Car.BackRightWheel.Wheel):0.0}  (both grip, car drives)");
+        Line($"OPEN   diff  - rear wheels: left {WheelSpin(openCar.Car.BackLeftWheel):0.0}  right {WheelSpin(openCar.Car.BackRightWheel):0.0}  (power goes to the wheel on ice, so the car barely moves)");
+        Line($"LOCKED axle  - rear wheels: left {WheelSpin(lockedCar.Car.BackLeftWheel):0.0}  right {WheelSpin(lockedCar.Car.BackRightWheel):0.0}  (both turn alike, so the gripping wheel drives the car)");
         base.Render(renderer, camera, input, text, font);
     }
 }

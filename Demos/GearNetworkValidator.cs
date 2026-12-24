@@ -34,7 +34,7 @@ public sealed class GearNetworkValidator
     }
 
     // Returns the component root of 'id' and the ratio r such that w_id = r * w_root.
-    // ponytail: no path compression. Sandbox gear networks are tiny; O(depth) walk is fine. Add compression if a
+    // No path compression. Sandbox gear networks are tiny; O(depth) walk is fine. Add compression if a
     // network ever gets thousands of shafts deep.
     (int root, float ratioToRoot) Find(int id)
     {

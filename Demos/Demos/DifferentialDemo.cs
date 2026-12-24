@@ -29,19 +29,15 @@ public class DifferentialDemo : Demo
     const float LimitedSlipClamp = 2.7f;
     static readonly Vector3 AxisX = new(1, 0, 0);
 
-    BodyHandle AddSpinner(Vector3 position, TypedIndex shape, BodyInertia inertia, float spinX)
-    {
-        var handle = Simulation.Bodies.Add(BodyDescription.CreateDynamic(position, inertia, shape, -1f));
-        Simulation.Bodies[handle].Velocity.Angular = new Vector3(spinX, 0, 0);
-        return handle;
-    }
+    BodyHandle AddWheel(Vector3 position, TypedIndex shape, BodyInertia inertia) => Simulation.Bodies.Add(BodyDescription.CreateDynamic(position, inertia, shape, -1f));
 
-    void AddAxle(float z, TypedIndex wheel, BodyInertia wheelInertia, TypedIndex carrierShape, BodyInertia carrierInertia,
+    void AddAxle(float z, TypedIndex wheel, BodyInertia wheelInertia, TypedIndex carrierShape,
         out BodyHandle carrier, out BodyHandle left, out BodyHandle right)
     {
-        carrier = AddSpinner(new Vector3(0, 4, z), carrierShape, carrierInertia, DriveSpeed);
-        left = AddSpinner(new Vector3(-3, 4, z), wheel, wheelInertia, 0);
-        right = AddSpinner(new Vector3(3, 4, z), wheel, wheelInertia, 0);
+        //Kinematic carriers keep their speed no matter how hard the wheels are braked.
+        carrier = Simulation.Bodies.Add(BodyDescription.CreateKinematic(new Vector3(0, 4, z), new BodyVelocity(default, new Vector3(DriveSpeed, 0, 0)), carrierShape, -1f));
+        left = AddWheel(new Vector3(-3, 4, z), wheel, wheelInertia);
+        right = AddWheel(new Vector3(3, 4, z), wheel, wheelInertia);
         Simulation.Solver.Add(left, right, carrier, new PlanetaryGearConstraint
         {
             LocalAxisA = AxisX, LocalAxisB = AxisX, LocalAxisC = AxisX, TeethA = 1, TeethB = 1, SpringSettings = new SpringSettings(60, 1)
@@ -58,26 +54,23 @@ public class DifferentialDemo : Demo
         var wheelShape = new Box(0.4f, 2f, 2f);
         var wheelInertia = wheelShape.ComputeInertia(1f);
         var wheel = Simulation.Shapes.Add(wheelShape);
-        var carrierShape = new Box(0.6f, 1f, 1f);
-        var carrierInertia = carrierShape.ComputeInertia(1f);
-        var carrier = Simulation.Shapes.Add(carrierShape);
+        var carrier = Simulation.Shapes.Add(new Box(0.6f, 1f, 1f));
 
-        AddAxle(-6, wheel, wheelInertia, carrier, carrierInertia, out openCarrier, out openLeft, out openRight);
+        AddAxle(-6, wheel, wheelInertia, carrier, out openCarrier, out openLeft, out openRight);
 
-        AddAxle(0, wheel, wheelInertia, carrier, carrierInertia, out lsdCarrier, out lsdLeft, out lsdRight);
+        AddAxle(0, wheel, wheelInertia, carrier, out lsdCarrier, out lsdLeft, out lsdRight);
         Simulation.Solver.Add(lsdLeft, lsdRight, new AngularAxisGearMotor
         {
             LocalAxisA = AxisX, VelocityScale = 1f, Settings = new MotorSettings(LimitedSlipClamp, 0f)
         });
 
-        AddAxle(6, wheel, wheelInertia, carrier, carrierInertia, out lockedCarrier, out lockedLeft, out lockedRight);
+        AddAxle(6, wheel, wheelInertia, carrier, out lockedCarrier, out lockedLeft, out lockedRight);
         Simulation.Solver.Add(lockedLeft, lockedRight, new GearConstraint
         {
             LocalAxisA = AxisX, LocalAxisB = AxisX, Ratio = 1f, SpringSettings = new SpringSettings(60, 1)
         });
     }
 
-    void Drive(BodyHandle h) => Simulation.Bodies[h].Velocity.Angular = new Vector3(DriveSpeed, 0, 0);
     void Brake(BodyHandle h, float dt)
     {
         var w = Simulation.Bodies[h].Velocity.Angular.X;
@@ -87,9 +80,6 @@ public class DifferentialDemo : Demo
 
     public override void Update(Window window, Camera camera, Input input, float dt)
     {
-        Drive(openCarrier);
-        Drive(lsdCarrier);
-        Drive(lockedCarrier);
         if (input != null && input.IsDown(OpenTK.Input.Key.B))
         {
             Brake(openRight, TimestepDuration);

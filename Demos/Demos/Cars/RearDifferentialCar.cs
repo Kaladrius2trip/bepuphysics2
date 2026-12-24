@@ -27,14 +27,20 @@ public static class RearDifferentialCar
 
     static readonly Vector3 SpinAxis = new(0, 1, 0);
 
+    /// <summary>
+    /// Local axis of the wheels and the carrier about which they turn when the car drives forward, toward its local +Z.
+    /// </summary>
+    static readonly Vector3 ForwardSpinAxis = new(0, -1, 0);
+
     public static Handles Add(Simulation simulation, CollidableProperty<CarBodyProperties> properties, in RigidPose pose,
         bool locked, float slipWheelFriction, TypedIndex bodyShape, BodyInertia bodyInertia, TypedIndex wheelShape, BodyInertia wheelInertia)
     {
+        //The car faces +Z, so its left side is +X.
         const float x = 0.9f, y = -0.1f, frontZ = 1.7f, backZ = -1.7f;
         var localWheelOrientation = QuaternionEx.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * 0.5f);
 
         var car = SimpleCar.Create(simulation, properties, pose, bodyShape, bodyInertia, 0.5f, wheelShape, wheelInertia, 2f,
-            new Vector3(-x, y, frontZ), new Vector3(x, y, frontZ), new Vector3(-x, y, backZ), new Vector3(x, y, backZ),
+            new Vector3(x, y, frontZ), new Vector3(-x, y, frontZ), new Vector3(x, y, backZ), new Vector3(-x, y, backZ),
             new Vector3(0, -1, 0), 0.25f, new SpringSettings(5f, 0.7f), localWheelOrientation);
 
         properties[car.BackRightWheel.Wheel].Friction = slipWheelFriction;
@@ -56,7 +62,7 @@ public static class RearDifferentialCar
 
         var engine = simulation.Solver.Add(carrier, car.Body, new AngularAxisMotor
         {
-            LocalAxisA = SpinAxis,
+            LocalAxisA = ForwardSpinAxis,
             Settings = new MotorSettings(0f, 1e-6f),
             TargetVelocity = 0
         });
@@ -81,9 +87,19 @@ public static class RearDifferentialCar
     {
         simulation.Solver.ApplyDescription(engine, new AngularAxisMotor
         {
-            LocalAxisA = SpinAxis,
+            LocalAxisA = ForwardSpinAxis,
             Settings = new MotorSettings(force, 1e-6f),
             TargetVelocity = targetSpeed
         });
+    }
+
+    /// <summary>
+    /// Gets how fast a wheel turns. Positive when it drives the car forward.
+    /// </summary>
+    public static float GetWheelSpeed(Simulation simulation, in WheelHandles wheel)
+    {
+        var body = simulation.Bodies[wheel.Wheel];
+        QuaternionEx.Transform(ForwardSpinAxis, body.Pose.Orientation, out var axis);
+        return Vector3.Dot(body.Velocity.Angular, axis);
     }
 }
