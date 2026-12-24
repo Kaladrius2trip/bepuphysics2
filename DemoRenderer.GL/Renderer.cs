@@ -24,6 +24,7 @@ namespace DemoRenderer
         public TriangleRenderer TriangleRenderer { get; private set; }
         public MeshRenderer MeshRenderer { get; private set; }
         public ShapesExtractor Shapes { get; private set; }
+        public TireRenderer Tires { get; private set; }
         public LineRenderer LineRenderer { get; private set; }
         public LineExtractor Lines { get; private set; }
         public ImageRenderer ImageRenderer { get; private set; }
@@ -64,6 +65,7 @@ namespace DemoRenderer
             BoxRenderer = new BoxRenderer(content);
             TriangleRenderer = new TriangleRenderer(content);
             MeshRenderer = new MeshRenderer(Shapes.MeshCache, content);
+            Tires = new TireRenderer(content);
             Lines = new LineExtractor(pool, looper);
             LineRenderer = new LineRenderer(content);
             Background = new BackgroundRenderer(content);
@@ -137,6 +139,7 @@ namespace DemoRenderer
             BoxRenderer.Render(camera, Surface.Resolution, SpanConverter.AsSpan(Shapes.ShapeCache.Boxes.Span), 0, Shapes.ShapeCache.Boxes.Count);
             TriangleRenderer.Render(camera, Surface.Resolution, SpanConverter.AsSpan(Shapes.ShapeCache.Triangles.Span), 0, Shapes.ShapeCache.Triangles.Count);
             MeshRenderer.Render(camera, Surface.Resolution, SpanConverter.AsSpan(Shapes.ShapeCache.Meshes.Span), 0, Shapes.ShapeCache.Meshes.Count);
+            Tires.Render(camera);
             LineRenderer.Render(camera, Surface.Resolution, SpanConverter.AsSpan(Lines.lines.Span), 0, Lines.lines.Count);
 
             Background.Render(camera);
@@ -177,6 +180,7 @@ namespace DemoRenderer
             BoxRenderer.Dispose();
             TriangleRenderer.Dispose();
             MeshRenderer.Dispose();
+            Tires.Dispose();
 
             UILineRenderer.Dispose();
             GlyphRenderer.Dispose();

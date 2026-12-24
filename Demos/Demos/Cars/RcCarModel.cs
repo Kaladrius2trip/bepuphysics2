@@ -34,12 +34,17 @@ public sealed class RcCarModel
     readonly SoftTireModel tire;
 
     readonly RigidPose[] poses = new RigidPose[RcCarPart.Count];
+    float stepWeight = 1;
 
     /// <summary>
     /// Sets the poses to draw between the last two timesteps. The number of timesteps per frame varies, so without this, the car would move by uneven amounts from frame to frame.
     /// </summary>
     /// <param name="weight">0 for the state before the last timestep, 1 for the state after it.</param>
-    public void Interpolate(float weight) => car.GetPartPoses(weight, poses);
+    public void Interpolate(float weight)
+    {
+        stepWeight = weight;
+        car.GetPartPoses(weight, poses);
+    }
 
     /// <summary>
     /// Pose at which a part is drawn. See <see cref="RcCarPart"/>.
@@ -278,9 +283,9 @@ public sealed class RcCarModel
             var wheel = GetPose(RcCarPart.Wheel(i));
             rim.Draw(renderer, shapes, wheel);
             if (soft)
-                tire.Draw(renderer, shapes, wheel, tires.GetDescription(wheelBody), tires.GetCellPressures(wheelBody));
+                tire.Draw(renderer, shapes, wheel, tires, wheelBody, stepWeight);
             else
-                tire.Draw(renderer, shapes, wheel, car.CreateTireDescription(), default);
+                tire.Draw(renderer, shapes, wheel, car.CreateTireDescription());
             //The wheel's local Z axis lies on the Z axis of the knuckle when the turn is zero.
             turns[i] = GetTurn(RcCarPart.Knuckle(i), RcCarPart.Wheel(i), Vector3.UnitZ, Vector3.UnitZ, -Vector3.UnitY);
 

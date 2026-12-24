@@ -10,6 +10,11 @@ ShapeDrawing\RenderTriangles.glvs
 ShapeDrawing\RenderTriangles.glfs
 ShapeDrawing\RenderMeshes.glvs
 ShapeDrawing\RenderMeshes.glfs
+ShapeDrawing\StretchTires.glcs
+ShapeDrawing\BuildTires.glcs
+ShapeDrawing\RefineTires.glcs
+ShapeDrawing\RenderTires.glvs
+ShapeDrawing\RenderTires.glfs
 Constraints\RenderLines.glvs
 Constraints\RenderLines.glfs
 UI\RenderUILines.glvs

@@ -10,6 +10,7 @@ using DemoRenderer;
 using DemoRenderer.UI;
 using DemoUtilities;
 using Demos.Demos.Cars;
+using Demos.Demos.Vehicles;
 using OpenTK.Input;
 
 namespace Demos.Demos;
@@ -42,16 +43,19 @@ public class SoftTireDemo : Demo
     static readonly RigidPose startPose = new(new Vector3(0, Tractor.RideHeight, 0), QuaternionEx.CreateFromAxisAngle(Vector3.UnitY, MathF.PI));
     static readonly string[] wheelNames = { "rear left", "rear right", "front left", "front right" };
 
+    public override bool ShowConstraintsByDefault => false;
+
     CollidableProperty<CarBodyProperties> properties;
     Tractor tractor;
-    DifferentialGears gears;
+    TractorModel model;
+    PoseHistory poses;
     Tires tires;
     readonly BodyHandle[] wheels = new BodyHandle[4];
     readonly TireDescription[] tireDescriptions = new TireDescription[4];
     readonly List<(BodyHandle Body, RigidPose Pose)> tractorPoses = new();
     readonly List<TirePatchForces> forces = new();
     BodyHandle beam, ram;
-    float steering, stopTime;
+    float steering, stopTime, accumulator;
     int stop, surface;
     bool soft, showPressure = true, followTractor = true, braking, locked;
 
@@ -128,7 +132,8 @@ public class SoftTireDemo : Demo
         tiresReference.Value = tires = new Tires(Simulation) { RecordPressures = true };
 
         tractor = Tractor.Create(Simulation, BufferPool, properties, startPose);
-        gears = new DifferentialGears(BufferPool);
+        model = new TractorModel(tractor, BufferPool);
+        poses = new PoseHistory(Simulation);
         for (int i = 0; i < wheels.Length; ++i)
         {
             wheels[i] = tractor.GetWheel(i);
@@ -210,6 +215,7 @@ public class SoftTireDemo : Demo
         body.Pose = pose;
         body.Velocity = new BodyVelocity(velocity);
         body.UpdateBounds();
+        poses.Clear();
     }
 
     /// <summary>
@@ -248,6 +254,7 @@ public class SoftTireDemo : Demo
         stop = 0;
         braking = false;
         Array.Clear(lastSkidPoints);
+        poses.Clear();
     }
 
     void Tour(float dt)
@@ -287,8 +294,6 @@ public class SoftTireDemo : Demo
         QuaternionEx.TransformUnitZ(pose.Orientation, out var forward);
         steering = Math.Clamp(pose.Position.X * 0.4f + forward.X * 1.2f, -0.4f, 0.4f);
     }
-
-    float accumulator;
 
     public override void Update(Window window, Camera camera, Input input, float dt)
     {
@@ -350,17 +355,18 @@ public class SoftTireDemo : Demo
             tractor.SetEngine(Simulation, braking ? 0 : drive * (Touring ? 12 : Controls.FullPower ? 100 : 60), braking ? 30 : drive == 0 ? 0.5f : !Touring && Controls.FullPower ? 30 : 10);
             tractor.Steer(Simulation, steering);
         }
-        //Demo.Update takes one longer timestep per frame, no matter how long the frame took.
         accumulator += dt;
         while (accumulator >= StepDuration)
         {
             accumulator -= StepDuration;
+            poses.Record();
             Simulation.Timestep(StepDuration, ThreadDispatcher);
         }
-        tractor.UpdateGears(Simulation);
+        poses.Weight = accumulator / StepDuration;
+        tractor.UpdateGears(poses.Get);
         UpdateSkidMarks();
         if (followTractor)
-            camera.Position = Simulation.Bodies[tractor.Body].Pose.Position + new Vector3(0, 0.6f, 0) + camera.Backward * 5;
+            camera.Position = poses.Get(tractor.Body).Position + new Vector3(0, 0.6f, 0) + camera.Backward * 5;
     }
 
     const float StepDuration = 1 / 144f;
@@ -462,7 +468,7 @@ public class SoftTireDemo : Demo
     {
         const float scale = 0.6f;
         var description = tires.GetDescription(wheel);
-        var orientation = Simulation.Bodies[wheel].Pose.Orientation;
+        var orientation = poses.Get(wheel).Orientation;
         QuaternionEx.TransformUnitY(orientation, out var axis);
         renderer.Shapes.AddShape(new Cylinder(description.Radius * scale, description.Width * scale), Simulation.Shapes, new RigidPose(center, orientation), new Vector3(0.08f));
 
@@ -475,7 +481,7 @@ public class SoftTireDemo : Demo
         var arc = MathF.Tau / description.Sectors;
         for (int sector = 0; sector < description.Sectors; ++sector)
         {
-            var radial = Tires.GetSectorDirection(description, axis, sector);
+            var radial = tires.GetSectorDirection(wheel, axis, sector);
             var tangent = Vector3.Cross(radial, axis);
             for (int i = 0; i < stride; ++i)
             {
@@ -519,6 +525,16 @@ public class SoftTireDemo : Demo
         DrawBar(renderer, start + vector, direction * 0.045f, side * 0.045f, front * 0.045f, color);
     }
 
+    public override void AddShapes(Renderer renderer)
+    {
+        var statics = Simulation.Statics;
+        for (int i = 0; i < statics.Count; ++i)
+            renderer.Shapes.AddShape(Simulation.Shapes, statics[i].Shape, statics[i].Pose, new Vector3(0.12f, 0.08f, 0.04f) * (1 + i % 3 * 0.25f));
+        foreach (var handle in new[] { beam, ram })
+            renderer.Shapes.AddShape(Simulation.Shapes, Simulation.Bodies[handle].Collidable.Shape, poses.Get(handle), new Vector3(0.8f, 0.3f, 0.1f));
+        model.Draw(Simulation, renderer, tractor, tires, soft, poses.Get, Simulation.Bodies[tractor.Body].Awake ? poses.Weight : 1);
+    }
+
     public override void Render(Renderer renderer, Camera camera, Input input, TextBuilder text, Font font)
     {
         var y = renderer.Surface.Resolution.Y - 260f;
@@ -533,12 +549,12 @@ public class SoftTireDemo : Demo
         Line($"5: surface (now {surfaces[surface].Name}), 6: differential (now {(locked ? "locked" : "open")}).");
         Line("Bars on the dark tires: pressure, from blue (low) to red (high). Arrows at the wheels: force of each patch, green while it grips, red when it slides. Sliding tires leave dark marks.");
 
-        var bodyPose = Simulation.Bodies[tractor.Body].Pose;
+        var bodyPose = poses.Get(tractor.Body);
         Line($"Speed {Simulation.Bodies[tractor.Body].Velocity.Linear.Length() * 3.6f:0} km/h");
         DrawSkidMarks(renderer);
         for (int i = 0; soft && i < wheels.Length; ++i)
         {
-            var wheel = Simulation.Bodies[wheels[i]].Pose;
+            var wheel = poses.Get(wheels[i]);
             var description = tireDescriptions[i];
             var outward = QuaternionEx.Transform(i % 2 == 0 ? Vector3.UnitX : -Vector3.UnitX, bodyPose.Orientation);
             forces.Clear();
@@ -563,7 +579,6 @@ public class SoftTireDemo : Demo
             if (showPressure)
                 DrawPressure(renderer, wheels[i], wheel.Position + new Vector3(0, i < 2 ? 1.95f : 1.55f, 0) + outward * (i < 2 ? 0.3f : 0.5f));
         }
-        tractor.DrawGears(Simulation, renderer, gears);
         base.Render(renderer, camera, input, text, font);
     }
 

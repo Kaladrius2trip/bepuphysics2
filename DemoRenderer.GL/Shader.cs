@@ -49,6 +49,17 @@ namespace DemoRenderer
                     throw new Exception(error);
                 }
             }));
+        /// <summary>
+        /// Creates a compute shader.
+        /// </summary>
+        public Shader(string compute) =>
+            Compile(ShaderType.ComputeShader, compute, () =>
+            {
+                GL.LinkProgram(program);
+                GL.GetProgram(program, GetProgramParameterName.LinkStatus, out var linkStatus);
+                if (linkStatus == 0)
+                    throw new Exception(GL.GetProgramInfoLog(program));
+            });
         public void Use()
         {
             GL.UseProgram(program);

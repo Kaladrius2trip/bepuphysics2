@@ -1,0 +1,85 @@
+#version 450
+//Spreads the compression of soft tires to the rubber around it. Rubber under tension can't bend in a single place: next to an edge, it leaves the obstacle gradually and pulls its neighbors along.
+//Each cell takes the largest compression in its neighborhood after that has faded with the distance. This is how a stretched skin on springs hangs over an obstacle:
+//it never cuts into the obstacle, and it stays on flat ground except near the end of the contact.
+layout(local_size_x = 128) in;
+
+const int MaximumCells = 4096, Reach = 32;
+const float Tau = 6.283185307179586;
+
+struct Wheel
+{
+    vec4 Center;
+    vec4 Up;          //w: position between the last two timesteps
+    vec4 Axle;
+    vec4 Size;        //radius, half width, radius of the rim, crown
+    vec4 Wall;        //w: fastest change per timestep to extrapolate
+    ivec4 Cells;      //sectors, lanes, rings, start of the compressions
+    ivec4 Ranges;
+    vec4 Tension;     //longest distance at which compression fades, compression at which it is half as long
+};
+layout(binding = 0, std430) readonly buffer WheelBuffer { Wheel Wheels[]; };
+layout(binding = 1, std430) readonly buffer CompressionBuffer { float Compressions[]; };
+layout(binding = 4, std430) writeonly buffer StretchedBuffer { float Stretched[]; };
+
+shared float Cells[MaximumCells];
+
+float Fade(float compression, float distance, vec2 tension)
+{
+    float range = tension.x * compression / (compression + tension.y);
+    //The rounded tip keeps the rubber from folding sharply over an edge.
+    float tip = 0.15 * range;
+    return compression * exp((tip - sqrt(distance * distance + tip * tip)) / range);
+}
+
+void main()
+{
+    Wheel wheel = Wheels[gl_WorkGroupID.x];
+    int sectors = wheel.Cells.x, lanes = wheel.Cells.y, rings = wheel.Cells.z;
+    int stride = lanes + 2 * rings, count = sectors * stride;
+    float ringWidth = wheel.Size.x / rings, laneWidth = 2.0 * wheel.Size.y / lanes;
+
+    //Across the tire. The tread and both sidewalls are pressed in different directions, so they don't mix.
+    for (int cell = int(gl_LocalInvocationIndex); cell < count; cell += int(gl_WorkGroupSize.x))
+    {
+        int sectorStart = cell / stride * stride, index = cell - sectorStart;
+        int first = index < lanes ? 0 : lanes + (index - lanes) / rings * rings;
+        int last = first + (index < lanes ? lanes : rings);
+        float width = index < lanes ? laneWidth : ringWidth;
+        float highest = 0.0;
+        for (int i = first; i < last; ++i)
+        {
+            //The rim doesn't pull at anything.
+            if (index >= lanes && i != index && (i - first + 0.5) * ringWidth < wheel.Size.z)
+                continue;
+            //The last compression belongs to the pose before the last timestep, because it was measured before the wheel moved. Continue the last change up to the pose that is drawn.
+            float previous = Compressions[wheel.Cells.w + sectorStart + i];
+            float current = Compressions[wheel.Cells.w + count + sectorStart + i];
+            float compression = max(0.0, current + clamp(current - previous, -wheel.Wall.w, wheel.Wall.w) * wheel.Up.w);
+            if (compression > highest)
+                highest = max(highest, Fade(compression, (i - index) * width, wheel.Tension.xy));
+        }
+        Cells[cell] = highest;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    //Around the tire.
+    int start = int(gl_WorkGroupID.x) * MaximumCells;
+    for (int cell = int(gl_LocalInvocationIndex); cell < count; cell += int(gl_WorkGroupSize.x))
+    {
+        int sector = cell / stride, index = cell - sector * stride;
+        float radius = index < lanes ? wheel.Size.x : ((index - lanes) % rings + 0.5) * ringWidth;
+        float arc = Tau * radius / sectors;
+        int reach = min(Reach, sectors / 2);
+        float highest = Cells[cell];
+        for (int i = -reach; i <= reach; ++i)
+        {
+            float compression = Cells[(sector + i + sectors) % sectors * stride + index];
+            //Most of the tire touches nothing, and shallower dents can't pull at deeper ones.
+            if (compression > highest)
+                highest = max(highest, Fade(compression, i * arc, wheel.Tension.xy));
+        }
+        Stretched[start + cell] = highest;
+    }
+}

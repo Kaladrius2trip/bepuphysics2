@@ -124,6 +124,10 @@ public sealed unsafe class Tires : IDisposable
         public readonly List<MeasuredPatch> Measured = new();
         public int ReportStart, ReportCount;
         public float[] CellPressures;
+        //State after the last two timesteps, for drawing the tire between them.
+        public float[] Compressions, PreviousCompressions;
+        public readonly List<TirePatchForces> PreviousForces = new();
+        public bool GridStartsAtX, Settled;
         //Whether the wheel slept before the collision detection of this timestep, which doesn't look for pairs of sleeping things.
         public bool WasAsleep;
     }
@@ -190,13 +194,13 @@ public sealed unsafe class Tires : IDisposable
     Worker[] workers = { new() };
     readonly List<Report> reports = new();
     readonly List<int> activeTires = new();
-    float timestepDuration;
+    float timestepDuration = 1 / 60f;
     IThreadDispatcher dispatcher;
     int nextJob;
     readonly Action<int> measureWorker;
 
     /// <summary>
-    /// Whether to keep the pressure of every cell for <see cref="GetCellPressures"/>.
+    /// Whether to keep the state of every cell for <see cref="GetCellPressures"/> and <see cref="GetCellCompressions"/>.
     /// </summary>
     public bool RecordPressures;
 
@@ -227,7 +231,8 @@ public sealed unsafe class Tires : IDisposable
         }
         if (bodyToTire[wheel.Value] >= 0)
             throw new ArgumentException("The wheel already has a tire.");
-        var tire = new Tire { Wheel = wheel, Description = description, CellPressures = new float[CellCount(description)] };
+        var tire = new Tire { Wheel = wheel, Description = description, CellPressures = new float[CellCount(description)],
+            Compressions = new float[CellCount(description)], PreviousCompressions = new float[CellCount(description)] };
         if (freeIndices.TryPop(out var index))
             tires[index] = tire;
         else
@@ -279,22 +284,76 @@ public sealed unsafe class Tires : IDisposable
     public ReadOnlySpan<float> GetCellPressures(BodyHandle wheel) => Get(wheel).CellPressures;
 
     /// <summary>
+    /// Gets how far the surface of each cell is pushed in, if <see cref="RecordPressures"/> is set. The order is that of <see cref="GetCellPressures"/>.
+    /// </summary>
+    /// <remarks>Unlike the pressures, this is the shape of the tire: a cell that several columns share is as deep as the deepest of them, and it fades out where a surface only grazes the cell.</remarks>
+    /// <param name="previous">Whether to get the values of the timestep before the last one.</param>
+    public ReadOnlySpan<float> GetCellCompressions(BodyHandle wheel, bool previous = false) => previous ? Get(wheel).PreviousCompressions : Get(wheel).Compressions;
+
+    /// <summary>
+    /// Gets the result that <see cref="GetForces"/> had before the last timestep, if <see cref="RecordPressures"/> is set.
+    /// </summary>
+    public ReadOnlySpan<TirePatchForces> GetPreviousForces(BodyHandle wheel) => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(Get(wheel).PreviousForces);
+
+    /// <summary>
     /// Direction from the axle to the middle of a sector.
     /// </summary>
     public static Vector3 GetSectorDirection(in TireDescription tire, Vector3 axis, int sector)
     {
-        GetGridBasis(axis, out var x, out var y);
+        return GetSectorDirection(tire, axis, GetGridStart(axis), sector);
+    }
+
+    /// <summary>
+    /// Gets the direction from the center of a wheel to one of its sectors, in the grid of its last measurement.
+    /// </summary>
+    /// <param name="axis">Current direction of the axle. It can have turned a little since the tire was measured.</param>
+    public Vector3 GetSectorDirection(BodyHandle wheel, Vector3 axis, int sector) => GetSectorDirection(Get(wheel).Description, axis, GetGridStart(wheel, axis), sector);
+
+    static Vector3 GetSectorDirection(in TireDescription tire, Vector3 axis, Vector3 gridStart, int sector)
+    {
         var (sin, cos) = MathF.SinCos((sector + 0.5f) * MathF.Tau / tire.Sectors);
-        return x * cos + y * sin;
+        return gridStart * cos + Vector3.Cross(axis, gridStart) * sin;
+    }
+
+    /// <summary>
+    /// Direction in which the first sector begins.
+    /// </summary>
+    public static Vector3 GetGridStart(Vector3 axis)
+    {
+        GetGridBasis(axis, out var x, out _);
+        return x;
+    }
+
+    /// <summary>
+    /// Direction in which the first sector of <see cref="GetCellCompressions"/> begins if the axle of the wheel has the given direction.
+    /// </summary>
+    /// <remarks>A wheel that tips over changes the sector it starts with. Until the next timestep measures the tire again, the values still belong to the old one.</remarks>
+    public Vector3 GetGridStart(BodyHandle wheel, Vector3 axis)
+    {
+        var startsAtX = Get(wheel).GridStartsAtX;
+        //A wheel that was just put somewhere else can point along the old direction.
+        if (MathF.Abs(startsAtX ? axis.X : axis.Y) > 0.99f)
+            return GetGridStart(axis);
+        GetGridBasis(axis, startsAtX, out var x, out _);
+        return x;
     }
 
     //The grid turns with the axle, but not with the wheel's spin. A rolling wheel on flat ground therefore always uses the same columns, and rolling can't cause any noise.
-    static void GetGridBasis(Vector3 axis, out Vector3 x, out Vector3 y)
+    static bool GridStartsAtX(Vector3 axis) => MathF.Abs(axis.Y) >= 0.9f;
+
+    static void GetGridBasis(Vector3 axis, out Vector3 x, out Vector3 y) => GetGridBasis(axis, GridStartsAtX(axis), out x, out y);
+
+    static void GetGridBasis(Vector3 axis, bool startsAtX, out Vector3 x, out Vector3 y)
     {
-        var reference = MathF.Abs(axis.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX;
+        var reference = startsAtX ? Vector3.UnitX : Vector3.UnitY;
         x = Vector3.Normalize(reference - axis * Vector3.Dot(axis, reference));
         y = Vector3.Cross(axis, x);
     }
+
+    /// <summary>
+    /// Duration of the substeps of the last timestep.
+    /// </summary>
+    public float SubstepDuration => timestepDuration / simulation.Solver.SubstepCount;
 
     struct ImpulseCollector : IForEach<float>
     {
@@ -490,8 +549,13 @@ public sealed unsafe class Tires : IDisposable
         for (int i = 0; i < tires.Count; ++i)
         {
             var tire = tires[i];
+            if (tire == null || !simulation.Bodies.BodyExists(tire.Wheel))
+                continue;
+            var awake = simulation.Bodies[tire.Wheel].Awake;
+            if (RecordPressures && (awake || !tire.Settled))
+                RecordPreviousState(tire, awake && !tire.WasAsleep, dt / simulation.Solver.SubstepCount);
             //The constraints of a sleeping wheel keep holding it, and nothing about it can change.
-            if (tire == null || !simulation.Bodies.BodyExists(tire.Wheel) || !simulation.Bodies[tire.Wheel].Awake)
+            if (!awake)
                 continue;
             tire.ReportCount = 0;
             tire.Measured.Clear();
@@ -544,6 +608,20 @@ public sealed unsafe class Tires : IDisposable
         return false;
     }
 
+    void RecordPreviousState(Tire tire, bool awake, float substepDuration)
+    {
+        tire.Settled = !awake;
+        tire.PreviousForces.Clear();
+        GetForces(tire.Wheel, substepDuration, tire.PreviousForces);
+        if (awake)
+        {
+            (tire.Compressions, tire.PreviousCompressions) = (tire.PreviousCompressions, tire.Compressions);
+            Array.Clear(tire.Compressions);
+        }
+        else
+            tire.Compressions.CopyTo(tire.PreviousCompressions, 0);
+    }
+
     void MeasureWorker(int workerIndex)
     {
         var pool = dispatcher == null ? simulation.BufferPool : dispatcher.WorkerPools[workerIndex];
@@ -556,6 +634,15 @@ public sealed unsafe class Tires : IDisposable
             for (int i = 0; i < tire.ReportCount; ++i)
                 Measure(tire, reports[tire.ReportStart + i], workers[workerIndex], pool);
             BalanceSpin(tire);
+            if (RecordPressures)
+            {
+                //When the first sector suddenly lies somewhere else, nothing between the two states makes sense.
+                QuaternionEx.TransformUnitY(simulation.Bodies[tire.Wheel].Pose.Orientation, out var axis);
+                var startsAtX = GridStartsAtX(axis);
+                if (startsAtX != tire.GridStartsAtX)
+                    tire.Compressions.CopyTo(tire.PreviousCompressions, 0);
+                tire.GridStartsAtX = startsAtX;
+            }
         }
     }
 
@@ -937,7 +1024,11 @@ public sealed unsafe class Tires : IDisposable
         if (RecordPressures)
         {
             foreach (ref var cell in span)
+            {
                 tire.CellPressures[cell.Index] += GetPressure(cell, cell.Depth);
+                ref var compression = ref tire.Compressions[cell.Index];
+                compression = MathF.Max(compression, cell.Depth * MathF.Min(1, cell.Weight));
+            }
         }
         for (int group = 0; group < MaximumPatchesPerPair; ++group)
         {

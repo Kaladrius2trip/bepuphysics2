@@ -1,0 +1,134 @@
+#version 450
+//Turns the compression of soft tires that comes from StretchTires into the motion of 120 x 17 points of their surface.
+//Points lie between the two beads: row 0 is the bead at -Y, 1 to 5 the sidewall at -Y, 6 to 10 the tread, 11 to 15 the sidewall at +Y and 16 the bead at +Y.
+//Everything happens in the space of the hub, which follows the axle but not the spin. The radial, axial and tangential motion of each point is written.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const float Tau = 6.283185307179586;
+const int Columns = 120, Rows = 17, MaximumCells = 4096;
+
+struct Wheel
+{
+    vec4 Center;      //xyz: position relative to the camera, w: spin in turns
+    vec4 Up;          //xyz: direction of the first cell
+    vec4 Axle;        //xyz: axle, w: blend of the vertex colors toward the compression
+    vec4 Size;        //radius, half width, radius of the rim, crown
+    vec4 Wall;        //bulge per compression, maximum bulge, width of the transition to contact
+    ivec4 Cells;      //sectors, lanes, rings
+    ivec4 Ranges;     //start of the profile, start of the patches, number of patches
+    vec4 Tension;
+};
+struct Patch
+{
+    vec4 Center;      //xyz: relative to the hub, w: distance at which the influence ends
+    vec4 Normal;      //xyz: toward the tire, w: weight
+    vec4 Shear;       //xyz: motion of the rubber along the surface, w: twist about the normal in radians
+};
+layout(binding = 0, std430) readonly buffer WheelBuffer { Wheel Wheels[]; };
+layout(binding = 1, std430) readonly buffer CompressionBuffer { float Compressions[]; };
+layout(binding = 2, std430) readonly buffer ProfileBuffer { vec4 Profiles[]; }; //radius, position along the axle, how far the point follows the shoulder, how far it bulges
+layout(binding = 3, std430) readonly buffer PatchBuffer { Patch Patches[]; };
+layout(binding = 0, rgba32f) writeonly uniform image2DArray Field;
+
+Wheel wheel;
+
+float GetCell(int sector, int index)
+{
+    return Compressions[int(gl_GlobalInvocationID.z) * MaximumCells + sector * (wheel.Cells.y + 2 * wheel.Cells.z) + index];
+}
+
+//Interpolates between the middles of cells.
+float GetCompression(float turns, float index, int first, int count)
+{
+    float sector = turns * wheel.Cells.x - 0.5;
+    int s0 = int(floor(sector));
+    float sectorWeight = sector - s0;
+    int s1 = (s0 + 1 + wheel.Cells.x) % wheel.Cells.x;
+    s0 = (s0 + wheel.Cells.x) % wheel.Cells.x;
+    index = clamp(index, 0.0, count - 1.0);
+    int i0 = int(index);
+    int i1 = min(i0 + 1, count - 1);
+    float weight = index - i0;
+    return mix(mix(GetCell(s0, first + i0), GetCell(s0, first + i1), weight), mix(GetCell(s1, first + i0), GetCell(s1, first + i1), weight), sectorWeight);
+}
+
+float GetTread(float turns, float lateral)
+{
+    return GetCompression(turns, (lateral * 0.5 + 0.5) * wheel.Cells.y - 0.5, 0, wheel.Cells.y);
+}
+
+//Both sums fade to zero with the distance, so patches can appear and vanish smoothly.
+vec3 GetShear(vec3 position, vec3 radial, vec3 side, float followsTread)
+{
+    vec3 sum = vec3(0.0);
+    float weightSum = 0.0;
+    for (int i = 0; i < wheel.Ranges.z; ++i)
+    {
+        Patch contact = Patches[wheel.Ranges.y + i];
+        vec3 offset = position - contact.Center.xyz;
+        float support = clamp(1.0 - dot(offset, offset) / (contact.Center.w * contact.Center.w), 0.0, 1.0);
+        float facing = max(followsTread * smoothstep(0.1, 0.7, -dot(radial, contact.Normal.xyz)), smoothstep(0.3, 0.9, -dot(side, contact.Normal.xyz)) * 4.0 * followsTread * (1.0 - followsTread));
+        float weight = contact.Normal.w * support * support * facing;
+        sum += weight * (contact.Shear.xyz + cross(contact.Normal.xyz, offset) * contact.Shear.w);
+        weightSum += weight;
+    }
+    return sum / max(1.0, weightSum);
+}
+
+void main()
+{
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (id.x >= Columns || id.y >= Rows)
+        return;
+    int row = id.y;
+    if (row == 0 || row == Rows - 1)
+    {
+        imageStore(Field, id, vec4(0.0));
+        return;
+    }
+    wheel = Wheels[id.z];
+    vec4 profile = Profiles[wheel.Ranges.x + row];
+    float turns = (id.x + 0.5) / Columns;
+    float radius = wheel.Size.x, halfWidth = wheel.Size.y, rim = wheel.Size.z;
+    bool isWall = row < 6 || row > 10;
+    float side = row < 8 ? -1.0 : 1.0;
+    float maximumRadial = max(0.0, profile.x - rim * 1.03);
+    float radialMotion, axialMotion = 0.0;
+    if (!isWall)
+        radialMotion = -min(maximumRadial, GetTread(turns, profile.y / halfWidth));
+    else
+    {
+        float edge = 1.0 - 1.0 / wheel.Cells.y;
+        float shoulder = GetTread(turns, side * edge);
+        //The sidewall next to the shoulder goes down with it, the bead stays on the rim.
+        radialMotion = -min(maximumRadial, profile.z * shoulder);
+        //The rest of the shortened sidewall has to go sideways. Rubber is stiff around the tire, so neighbors bulge together. This only looks right, it conserves nothing.
+        float load = 0.0, weightSum = 0.0;
+        for (int i = -4; i <= 4; ++i)
+        {
+            float neighbor = turns + i / float(Columns);
+            float weight = 1.0 - abs(i) / 5.0;
+            load += weight * (0.6 * GetTread(neighbor, side * edge) + 0.3 * GetTread(neighbor, side * 0.4) + 0.1 * GetTread(neighbor, 0.0));
+            weightSum += weight;
+        }
+        load /= weightSum;
+        float bulge = wheel.Wall.y * (1.0 - exp(-wheel.Wall.x * load / wheel.Wall.y)) * profile.w;
+        //Only rings outside of the rim are rubber.
+        float ringWidth = radius / wheel.Cells.z;
+        float firstRing = ceil(rim / ringWidth - 0.5);
+        float ring = max(firstRing, profile.x / ringWidth - 0.5);
+        float dent = GetCompression(turns, ring, wheel.Cells.y + (side < 0.0 ? 0 : wheel.Cells.z), wheel.Cells.z);
+        float contact = smoothstep(0.0, wheel.Wall.z, dent);
+        //Compression starts at the flat side of the wheel's cylinder, the surface lies a bit behind it.
+        dent = max(0.0, dent - (halfWidth - abs(profile.y))) * smoothstep(0.0, 0.3, profile.z);
+        axialMotion = side * (bulge * (1.0 - contact) - min(dent, 0.95 * abs(profile.y)));
+    }
+
+    float sine = sin(Tau * turns), cosine = cos(Tau * turns);
+    vec3 up = wheel.Up.xyz, axle = wheel.Axle.xyz, forward = cross(axle, up);
+    vec3 radial = up * cosine + forward * sine;
+    vec3 tangent = forward * cosine - up * sine;
+    vec3 shear = GetShear(radial * (profile.x + radialMotion) + axle * (profile.y + axialMotion), radial, axle * side, isWall ? profile.z : 1.0);
+    radialMotion = max(-maximumRadial, radialMotion + dot(shear, radial));
+    imageStore(Field, id, vec4(radialMotion, axialMotion + dot(shear, axle), dot(shear, tangent), 0.0));
+}
