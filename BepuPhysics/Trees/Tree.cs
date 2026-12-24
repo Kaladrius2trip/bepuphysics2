@@ -109,7 +109,8 @@ namespace BepuPhysics.Trees
             if (data.Length <= 4)
                 throw new ArgumentException($"Data is only {data.Length} bytes long; that's too small for even a header.");
             LeafCount = Unsafe.As<byte, int>(ref data[0]);
-            NodeCount = LeafCount - 1;
+            //The root always exists, even if it has fewer than two children.
+            NodeCount = Math.Max(1, LeafCount - 1);
             var leafByteCount = LeafCount * sizeof(Leaf);
             var nodeByteCount = NodeCount * sizeof(Node);
             var metanodeByteCount = NodeCount * sizeof(Metanode);
