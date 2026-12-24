@@ -41,6 +41,8 @@ namespace BepuPhysics.CollisionDetection
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void OnUntestedChildCompleted<TCallbacks>(ref PairContinuation report, ref CollisionBatcher<TCallbacks> batcher) where TCallbacks : struct, ICollisionCallbacks
         {
+            //The triangles of untested children were never written. A triangle without area can't block the contacts of the other children.
+            Triangles[report.ChildIndex] = default;
             Inner.OnUntestedChildCompleted(ref report, ref batcher);
         }
         
