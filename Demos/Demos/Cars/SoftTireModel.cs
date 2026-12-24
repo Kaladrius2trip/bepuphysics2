@@ -78,7 +78,7 @@ public sealed partial class SoftTireModel
             return;
         }
 #endif
-        DrawOnCpu(renderer, shapes, wheelPose, description, tires.GetCellPressures(wheel));
+        DrawOnCpu(renderer, shapes, wheelPose, description, tires.GetCellPressures(wheel), tires.GetSectorDirection(wheel, QuaternionEx.Transform(Vector3.UnitY, wheelPose.Orientation), 0));
     }
 
     /// <summary>
@@ -93,14 +93,15 @@ public sealed partial class SoftTireModel
             return;
         }
 #endif
-        DrawOnCpu(renderer, shapes, wheelPose, description, default);
+        DrawOnCpu(renderer, shapes, wheelPose, description, default, Tires.GetSectorDirection(description, QuaternionEx.Transform(Vector3.UnitY, wheelPose.Orientation), 0));
     }
 
     /// <summary>
     /// Builds the triangles of a tire on the CPU.
     /// </summary>
     /// <param name="pressures">Result of <see cref="Tires.GetCellPressures"/>, or an empty span for an undeformed tire.</param>
-    void DrawOnCpu(Renderer renderer, Shapes shapes, in RigidPose wheel, in TireDescription description, ReadOnlySpan<float> pressures)
+    /// <param name="firstSector">Direction from the center of the wheel to the first sector of the pressures.</param>
+    void DrawOnCpu(Renderer renderer, Shapes shapes, in RigidPose wheel, in TireDescription description, ReadOnlySpan<float> pressures, Vector3 firstSector)
     {
         if (pressures.Length != flat.Length)
             pressures = flat;
@@ -108,7 +109,6 @@ public sealed partial class SoftTireModel
         QuaternionEx.TransformUnitY(wheel.Orientation, out var axis);
         var y = Vector3.Cross(axis, x);
         //The cells don't spin with the wheel, but the lugs do.
-        var firstSector = Tires.GetSectorDirection(description, axis, 0);
         var spin = MathF.Atan2(Vector3.Dot(x, Vector3.Cross(axis, firstSector)), Vector3.Dot(x, firstSector));
         var stride = description.Lanes + 2 * description.Rings;
         var sectors = description.Sectors;

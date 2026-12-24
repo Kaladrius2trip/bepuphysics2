@@ -32,7 +32,7 @@ namespace DemoRenderer.ShapeDrawing
     }
 
     /// <summary>
-    /// Shape of an undeformed tire. Triangles are clockwise when seen from the front, like those of all other shapes.
+    /// Shape of an undeformed tire. Triangles are counterclockwise when seen from the front.
     /// </summary>
     public sealed class TireMesh
     {

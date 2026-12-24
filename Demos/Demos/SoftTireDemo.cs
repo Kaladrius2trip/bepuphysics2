@@ -481,7 +481,7 @@ public class SoftTireDemo : Demo
         var arc = MathF.Tau / description.Sectors;
         for (int sector = 0; sector < description.Sectors; ++sector)
         {
-            var radial = Tires.GetSectorDirection(description, axis, sector);
+            var radial = tires.GetSectorDirection(wheel, axis, sector);
             var tangent = Vector3.Cross(radial, axis);
             for (int i = 0; i < stride; ++i)
             {

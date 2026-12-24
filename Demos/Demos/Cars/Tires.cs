@@ -300,9 +300,19 @@ public sealed unsafe class Tires : IDisposable
     /// </summary>
     public static Vector3 GetSectorDirection(in TireDescription tire, Vector3 axis, int sector)
     {
-        GetGridBasis(axis, out var x, out var y);
+        return GetSectorDirection(tire, axis, GetGridStart(axis), sector);
+    }
+
+    /// <summary>
+    /// Gets the direction from the center of a wheel to one of its sectors, in the grid of its last measurement.
+    /// </summary>
+    /// <param name="axis">Current direction of the axle. It can have turned a little since the tire was measured.</param>
+    public Vector3 GetSectorDirection(BodyHandle wheel, Vector3 axis, int sector) => GetSectorDirection(Get(wheel).Description, axis, GetGridStart(wheel, axis), sector);
+
+    static Vector3 GetSectorDirection(in TireDescription tire, Vector3 axis, Vector3 gridStart, int sector)
+    {
         var (sin, cos) = MathF.SinCos((sector + 0.5f) * MathF.Tau / tire.Sectors);
-        return x * cos + y * sin;
+        return gridStart * cos + Vector3.Cross(axis, gridStart) * sin;
     }
 
     /// <summary>
@@ -314,12 +324,28 @@ public sealed unsafe class Tires : IDisposable
         return x;
     }
 
+    /// <summary>
+    /// Direction in which the first sector of <see cref="GetCellCompressions"/> begins if the axle of the wheel has the given direction.
+    /// </summary>
+    /// <remarks>A wheel that tips over changes the sector it starts with. Until the next timestep measures the tire again, the values still belong to the old one.</remarks>
+    public Vector3 GetGridStart(BodyHandle wheel, Vector3 axis)
+    {
+        var startsAtX = Get(wheel).GridStartsAtX;
+        //A wheel that was just put somewhere else can point along the old direction.
+        if (MathF.Abs(startsAtX ? axis.X : axis.Y) > 0.99f)
+            return GetGridStart(axis);
+        GetGridBasis(axis, startsAtX, out var x, out _);
+        return x;
+    }
+
     //The grid turns with the axle, but not with the wheel's spin. A rolling wheel on flat ground therefore always uses the same columns, and rolling can't cause any noise.
     static bool GridStartsAtX(Vector3 axis) => MathF.Abs(axis.Y) >= 0.9f;
 
-    static void GetGridBasis(Vector3 axis, out Vector3 x, out Vector3 y)
+    static void GetGridBasis(Vector3 axis, out Vector3 x, out Vector3 y) => GetGridBasis(axis, GridStartsAtX(axis), out x, out y);
+
+    static void GetGridBasis(Vector3 axis, bool startsAtX, out Vector3 x, out Vector3 y)
     {
-        var reference = GridStartsAtX(axis) ? Vector3.UnitX : Vector3.UnitY;
+        var reference = startsAtX ? Vector3.UnitX : Vector3.UnitY;
         x = Vector3.Normalize(reference - axis * Vector3.Dot(axis, reference));
         y = Vector3.Cross(axis, x);
     }

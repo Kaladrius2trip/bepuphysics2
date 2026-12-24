@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using BepuPhysics;
 using BepuUtilities;
 using DemoRenderer;
 using Demos.Demos;
@@ -81,5 +82,45 @@ public class TireMapTests
                 last[j] = demo.Tires.GetCellCompressions(wheel).ToArray();
             }
         }
+    }
+
+    /// <summary>
+    /// The wheels are drawn at newer poses than those their maps were measured at. That must not turn the dents around the axle.
+    /// </summary>
+    [Fact]
+    public void MapsStayInPlaceWhileTheTractorTipsOver()
+    {
+        using var demo = CreateDemo();
+        var bodies = demo.Simulation.Bodies;
+        var center = bodies[demo.Wheels[0]].Pose.Position;
+        var spin = new BodyVelocity(new Vector3(0, 8, 0), new Vector3(0, 0, 3));
+        for (int i = 0; i < bodies.ActiveSet.Count; ++i)
+        {
+            var body = bodies[bodies.ActiveSet.IndexToHandle[i]];
+            if (!body.Kinematic)
+                body.Velocity = new BodyVelocity(spin.Linear + Vector3.Cross(spin.Angular, body.Pose.Position - center), spin.Angular);
+        }
+        var measured = new Vector3[4];
+        var measuredSectors = new Vector3[4];
+        int changes = 0;
+        for (int i = 0; i < 144; ++i)
+        {
+            for (int j = 0; j < 4; ++j)
+            {
+                QuaternionEx.TransformUnitY(bodies[demo.Wheels[j]].Pose.Orientation, out var axis);
+                measured[j] = Tires.GetGridStart(axis);
+                measuredSectors[j] = Tires.GetSectorDirection(demo.Tires.GetDescription(demo.Wheels[j]), axis, 0);
+            }
+            demo.Simulation.Timestep(StepDuration);
+            for (int j = 0; j < 4; ++j)
+            {
+                QuaternionEx.TransformUnitY(bodies[demo.Wheels[j]].Pose.Orientation, out var axis);
+                Assert.InRange(Vector3.Dot(demo.Tires.GetGridStart(demo.Wheels[j], axis), measured[j]), 0.98f, 1.001f);
+                Assert.InRange(Vector3.Dot(demo.Tires.GetSectorDirection(demo.Wheels[j], axis, 0), measuredSectors[j]), 0.98f, 1.001f);
+                if (Vector3.Dot(Tires.GetGridStart(axis), measured[j]) < 0.9f)
+                    ++changes;
+            }
+        }
+        Assert.True(changes > 0, "No wheel tipped far enough.");
     }
 }

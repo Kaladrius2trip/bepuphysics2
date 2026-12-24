@@ -72,7 +72,7 @@ public sealed partial class SoftTireModel
 
         void AddTriangle(TireVertex a, TireVertex b, TireVertex c)
         {
-            //Radius, axle and tangent are a right handed basis.
+            //Radius, axle and tangent are a left handed basis, and OpenGL sees the front of triangles whose vertices run counterclockwise.
             var normal = Vector3.Cross(Unroll(b, a), Unroll(c, a));
             if (normal.LengthSquared() < 1e-16f)
                 return;
@@ -220,7 +220,7 @@ public sealed partial class SoftTireModel
     {
         QuaternionEx.TransformUnitX(pose.Orientation, out var x);
         QuaternionEx.TransformUnitY(pose.Orientation, out var axle);
-        var up = Tires.GetGridStart(axle);
+        var up = tires == null ? Tires.GetGridStart(axle) : tires.GetGridStart(wheel, axle);
         var instance = new TireInstance
         {
             Position = pose.Position,
