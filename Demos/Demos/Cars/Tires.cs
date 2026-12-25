@@ -63,6 +63,8 @@ public struct TirePatchForces
 /// This holds for things that are at least about 1 cm thick on a wheel of ordinary size; a needle can slip through under a heavy load.</para>
 /// <para>Next to edges and on curved surfaces, the tire is measured again in every substep. At 30 m/s, a wheel moves half a meter per timestep of 1/60 s:
 /// a single measurement would see it hit things with the rim that it really rolls over.</para>
+/// <para>Heavy bodies that are mounted rigidly on a tire need at least two velocity iterations. With one, a hard impact can throw them back faster than they came.
+/// A wheel that carries several times the rated load can break through the ground at an edge after a fall of 15 m or more.</para>
 /// <para>The narrow phase callbacks must pass contacts to <see cref="TryReport{TManifold}"/> and must not create a constraint when it returns true.
 /// Unregister a wheel with <see cref="Remove"/> before removing its body.</para>
 /// </remarks>
