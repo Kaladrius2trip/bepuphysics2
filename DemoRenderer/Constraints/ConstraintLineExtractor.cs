@@ -125,6 +125,9 @@ namespace DemoRenderer.Constraints
             AllocateSlot(DistanceLimitTypeProcessor.BatchTypeId) = new TypeLineExtractor<DistanceLimitLineExtractor, TwoBodyReferences, DistanceLimitPrestepData, Vector<float>>();
             AllocateSlot(CenterDistanceTypeProcessor.BatchTypeId) = new TypeLineExtractor<CenterDistanceLineExtractor, TwoBodyReferences, CenterDistancePrestepData, Vector<float>>();
             AllocateSlot(CenterDistanceLimitTypeProcessor.BatchTypeId) = new TypeLineExtractor<CenterDistanceLimitLineExtractor, TwoBodyReferences, CenterDistanceLimitPrestepData, Vector<float>>();
+            AllocateSlot(TwoBodyRopeTypeProcessor.BatchTypeId) = new TypeLineExtractor<RopeLineExtractor, TwoBodyReferences, RopePrestepData, RopeAccumulatedImpulses>();
+            AllocateSlot(ThreeBodyRopeTypeProcessor.BatchTypeId) = new TypeLineExtractor<RopeLineExtractor, ThreeBodyReferences, RopePrestepData, RopeAccumulatedImpulses>();
+            AllocateSlot(FourBodyRopeTypeProcessor.BatchTypeId) = new TypeLineExtractor<RopeLineExtractor, FourBodyReferences, RopePrestepData, RopeAccumulatedImpulses>();
             AllocateSlot(PointOnLineServoTypeProcessor.BatchTypeId) = new TypeLineExtractor<PointOnLineLineExtractor, TwoBodyReferences, PointOnLineServoPrestepData, Vector2Wide>();
             AllocateSlot(LinearAxisServoTypeProcessor.BatchTypeId) = new TypeLineExtractor<LinearAxisServoLineExtractor, TwoBodyReferences, LinearAxisServoPrestepData, Vector<float>>();
             AllocateSlot(AngularSwivelHingeTypeProcessor.BatchTypeId) = new TypeLineExtractor<AngularSwivelHingeLineExtractor, TwoBodyReferences, AngularSwivelHingePrestepData, Vector<float>>();

@@ -73,6 +73,7 @@ public class DemoSet
         AddOption<CustomVoxelCollidableDemo>();
         AddOption<BlockChainDemo>();
         AddOption<SponsorDemo>();
+        AddOption<PulleyDemo>();
         AddOption<DifferentialDemo>();
         AddOption<DifferentialCarDemo>();
         AddOption<DifferentialSandboxDemo>();

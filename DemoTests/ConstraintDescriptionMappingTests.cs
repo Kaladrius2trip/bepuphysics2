@@ -153,6 +153,9 @@ namespace DemoTests
             Test<DifferentialMotor>(pool, random, 3);
             Test<TireContact>(pool, random, 2);
             Test<TireContactOneBody>(pool, random, 1);
+            Test<TwoBodyRope>(pool, random, 2);
+            Test<ThreeBodyRope>(pool, random, 3);
+            Test<FourBodyRope>(pool, random, 4);
 
             pool.Clear();
         }
