@@ -14,8 +14,8 @@ namespace BepuPhysics.Constraints
     /// Shared by <see cref="TireContact"/> and <see cref="TireContactOneBody"/>.
     /// </summary>
     /// <remarks>
-    /// <para>All vectors are in world space, like in the engine's own contact constraints. The patch is expected to be measured again every timestep.</para>
-    /// <para>The normal force is a convex curve over the compression, given as the maximum of up to four lines and zero. It is solved implicitly, so its stiffness can't make it unstable.</para>
+    /// <para>All vectors are in world space, like in the engine's own contact constraints. The patch is expected to be measured again every timestep, or every substep where the surface is uneven.</para>
+    /// <para>The normal force is a convex curve over the compression, given as the maximum of up to three lines and zero, and the rim stops the wheel where the rubber ends. It is solved implicitly, so its stiffness can't make it unstable.</para>
     /// <para>Friction works like a bristle brush. Sliding deflects the bristles, rolling replaces deflected bristles by fresh ones, and grip limits how far they can bend.
     /// The same three rules hold a parked vehicle in place, build up side force over a short rolling distance, and give the usual slip curves at speed.</para>
     /// </remarks>
@@ -50,6 +50,10 @@ namespace BepuPhysics.Constraints
         /// Compression at which the rim touches the surface. Unlike the rubber, the rim does not spring back: it only stops the wheel.
         /// </summary>
         public float RimCompression;
+        /// <summary>
+        /// Compression at which the rim is bent as far as it goes. Should be more than <see cref="RimCompression"/>.
+        /// </summary>
+        public float SolidCompression;
         /// <summary>
         /// Stiffness of the rim in units of force per unit of compression. Must be nonnegative.
         /// </summary>
@@ -172,6 +176,7 @@ namespace BepuPhysics.Constraints
         public Vector3Wide Forces;
         public Vector3Wide Stiffnesses;
         public Vector<float> RimCompression;
+        public Vector<float> SolidCompression;
         public Vector<float> RimStiffness;
         public Vector<float> MeasuredAhead;
         public Vector<float> Compression;
@@ -359,6 +364,10 @@ namespace BepuPhysics.Constraints
         /// Duration in which a rim that is inside of a surface is pushed out, in units of <see cref="TirePatch.DampingTime"/>.
         /// </summary>
         const float RimRecovery = 10;
+        /// <summary>
+        /// How much stiffer the rim is once it can't bend any further.
+        /// </summary>
+        const float SolidRimStiffness = 6;
 
         /// <summary>
         /// Computes the row of the normal force. A round tire looks the same after any turn about its axle, so spin can't compress it, and pressure can't change the spin.
@@ -490,6 +499,17 @@ namespace BepuPhysics.Constraints
             return dt * (force - gain * velocity) / (Vector<float>.One + dt * gain * response);
         }
 
+        /// <summary>
+        /// Computes the impulse that stops the wheel at a hard limit: impulse = gain * (leavingVelocity - endVelocity)
+        /// Whatever is beyond the limit already leaves slowly, because pushing it out quickly would return the energy of the impact and throw the wheel up.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<float> Stop(in Vector<float> inside, in Vector<float> gain, in Vector<float> recoveryTime, in Vector<float> velocity, in Vector<float> response, in Vector<float> dt)
+        {
+            var leavingVelocity = inside / Vector.ConditionalSelect(Vector.GreaterThan(inside, Vector<float>.Zero), recoveryTime, dt);
+            return gain * (leavingVelocity - velocity) / (Vector<float>.One + gain * response);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Solve(in Vector3Wide offsetB, in BodyInertiaWide inertiaA, in BodyInertiaWide inertiaB, float dtScalar, float inverseDt,
             ref TirePatchWide patch, ref TireContactAccumulatedImpulses impulses, ref BodyVelocityWide wsvA, ref BodyVelocityWide wsvB)
@@ -517,12 +537,11 @@ namespace BepuPhysics.Constraints
                     EvaluateLine(force0, patch.Stiffnesses.X, damping, velocityWithoutImpulse, response, dt),
                     EvaluateLine(force1, patch.Stiffnesses.Y, damping, velocityWithoutImpulse, response, dt)),
                 EvaluateLine(force2, patch.Stiffnesses.Z, damping, velocityWithoutImpulse, response, dt));
-            //The rim stops at the surface. A rim that is inside already leaves slowly, because pushing it out quickly would return the energy of the impact and throw the wheel up:
-            //impulse = rimGain * (leavingVelocity - endVelocity)
-            var inside = patch.Compression - patch.RimCompression;
-            var leavingVelocity = inside / Vector.ConditionalSelect(Vector.GreaterThan(inside, zero), dt + new Vector<float>(RimRecovery) * patch.DampingTime, dt);
+            //The rim stops the wheel, first where it touches and bends, and at the latest where it can't bend any further.
             var rimGain = dt * patch.RimStiffness * lookahead;
-            normalImpulse = Vector.Max(normalImpulse, rimGain * (leavingVelocity - velocityWithoutImpulse) / (one + rimGain * response));
+            var recoveryTime = dt + new Vector<float>(RimRecovery) * patch.DampingTime;
+            normalImpulse = Vector.Max(normalImpulse, Stop(patch.Compression - patch.RimCompression, rimGain, recoveryTime, velocityWithoutImpulse, response, dt));
+            normalImpulse = Vector.Max(normalImpulse, Stop(patch.Compression - patch.SolidCompression, rimGain * new Vector<float>(SolidRimStiffness), recoveryTime, velocityWithoutImpulse, response, dt));
             normalImpulse = Vector.Max(zero, normalImpulse);
             normal.Apply(normalImpulse - impulses.Normal, inertiaA, inertiaB, ref wsvA, ref wsvB);
             impulses.Normal = normalImpulse;

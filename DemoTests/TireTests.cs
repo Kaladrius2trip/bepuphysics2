@@ -1186,6 +1186,99 @@ public class TireTests
         InRange(0, 0.1f, Vector3.Distance(expected.Velocity, actual.Velocity), "difference of the velocities after the impact");
     }
 
+    /// <summary>
+    /// Something with an edge hits a sleeping wheel. The wheel must not lose the ground while the edge is measured in every substep.
+    /// </summary>
+    [Theory]
+    [InlineData(5, 10)]
+    [InlineData(50, 10)]
+    [InlineData(1000, 20)]
+    public void SleepingWheelKeepsTheGroundWhenAnEdgeHitsIt(float mass, float speed)
+    {
+        (float Lowest, float Later) Hit(bool asleep)
+        {
+            using var rig = CreateSleepingWheel(1);
+            var box = rig.Dynamic(new Box(0.4f, 0.4f, 0.4f), new RigidPose(rig.W.Pose.Position + new Vector3(0, Radius + 0.35f, 0), QuaternionEx.CreateFromAxisAngle(X, 0.7f)), mass);
+            rig.Simulation.Bodies[box].Velocity.Linear = new Vector3(0, -speed, 0);
+            if (!asleep)
+                rig.Simulation.Awakener.AwakenBody(rig.Wheel);
+            var lowest = float.MaxValue;
+            rig.Run(0.3f, () => lowest = MathF.Min(lowest, rig.W.Pose.Position.Y));
+            return (lowest, rig.W.Pose.Position.Y);
+        }
+        var expected = Hit(false);
+        var actual = Hit(true);
+        output.WriteLine($"awake: {expected}, asleep: {actual}");
+        InRange(expected.Lowest - 0.002f, expected.Lowest + 0.002f, actual.Lowest, "lowest point of the axle");
+        InRange(0, 10, actual.Later, "height of the axle after the impact");
+    }
+
+    /// <summary>
+    /// The rim holds even if a heavy load falls on it.
+    /// </summary>
+    [Theory]
+    [InlineData(400, 10, 0.12f)]
+    [InlineData(400, 20, 0.12f)]
+    [InlineData(1000, 15, 0.07f)]
+    [InlineData(2000, 10, 0.04f)]
+    public void HeavyLandingsDontPushTheWheelThroughTheGround(float mass, float speed, float lowestAllowed)
+    {
+        foreach (var iterations in new[] { 1, 4 })
+        {
+            using var rig = new Rig(1 / 60f, 8, iterations);
+            rig.Ground();
+            rig.AddWheel(new Vector3(0, Radius + 0.1f, 0), mass);
+            rig.W.Velocity.Linear = rig.C.Velocity.Linear = new Vector3(0, -speed, 0);
+            var lowest = float.MaxValue;
+            rig.Run(0.5f, () => lowest = MathF.Min(lowest, rig.W.Pose.Position.Y));
+            output.WriteLine($"{iterations} iterations: lowest {lowest:0.000} m");
+            InRange(lowestAllowed, Radius, lowest, "lowest point of the axle");
+        }
+    }
+
+    /// <summary>
+    /// Things may be removed between collision detection and the solver, and the solver may run without collision detection.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ThingsCanBeRemovedBeforeTheSolverRuns(bool inHandler, bool isStatic)
+    {
+        using var rig = new Rig();
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+        var step = new Box(4, 0.2f, 0.5f);
+        var staticHandle = isStatic ? rig.Static(step, new Vector3(0, 0, 1)) : default;
+        var body = isStatic ? default : rig.Dynamic(step, new Vector3(0, 0.1f, 1), 1000);
+        Roll(rig, 15);
+        var isRemoving = false;
+        void Remove()
+        {
+            if (isStatic)
+                rig.Simulation.Statics.Remove(staticHandle);
+            else
+                rig.Simulation.Bodies.Remove(body);
+        }
+        rig.Simulation.Timestepper.CollisionsDetected += (_, _) =>
+        {
+            if (isRemoving)
+                Remove();
+            isRemoving = false;
+        };
+        rig.Run(0.05f);
+        if (inHandler)
+            isRemoving = true;
+        else
+        {
+            Remove();
+            rig.Simulation.Solve(rig.Dt);
+        }
+        rig.Run(0.5f);
+        InRange(Radius - 0.1f, 5, rig.W.Pose.Position.Y, "height of the axle");
+    }
+
     [Fact]
     public void ThingsThatPassByDontWakeASleepingWheel()
     {
