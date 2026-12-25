@@ -62,4 +62,35 @@ public static class ThinHullFaceTests
         pool.Clear();
         Assert.Equal(0, invalidCount);
     }
+
+    /// <summary>
+    /// The face choice must not depend on how well the hull builder works, so this takes the faces that look along the contact normal away from an intact hull.
+    /// The bounding planes of a box leave unused slots in a bundle for all vector widths.
+    /// </summary>
+    [Fact]
+    public static void ChosenFaceExistsWhenNoFaceLooksAlongNormal()
+    {
+        var pool = new BufferPool();
+        Helpers.FillVectorWithLaneIndices(out var laneIndices);
+        var points = new Vector3[8];
+        for (int i = 0; i < points.Length; ++i)
+            points[i] = new Vector3((i & 1) * 2 - 1, (i & 2) - 1, ((i & 4) >> 1) - 1);
+        Assert.True(ConvexHullHelper.CreateShape(points, pool, out _, out var hull));
+        var normal = Vector3.Normalize(new Vector3(1, 2, 3));
+        int faceCount = hull.FaceToVertexIndicesStart.Length;
+        for (int i = 0; i < faceCount; ++i)
+        {
+            BundleIndexing.GetBundleIndices(i, out var bundleIndex, out var innerIndex);
+            Vector3Wide.ReadSlot(ref hull.BoundingPlanes[bundleIndex].Normal, innerIndex, out var faceNormal);
+            if (Vector3.Dot(faceNormal, normal) > 0)
+                Vector3Wide.WriteSlot(-faceNormal, innerIndex, ref hull.BoundingPlanes[bundleIndex].Normal);
+        }
+        Vector3Wide.Broadcast(normal, out var wideNormal);
+        Vector3Wide.Broadcast(FindSupport(hull, normal), out var wideSupport);
+        var epsilon = new Vector<float>(1e-3f);
+        ConvexHullTestHelper.PickRepresentativeFace(ref hull, 0, ref wideNormal, wideSupport, laneIndices, ref epsilon, out _, out _, out var faceIndex);
+        Assert.InRange(faceIndex, 0, faceCount - 1);
+        hull.Dispose(pool);
+        pool.Clear();
+    }
 }

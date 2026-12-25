@@ -54,7 +54,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                 Vector3Wide.Dot(boundingPlaneBundle.Normal, slotLocalNormalBundle, out var dot);
                 Vector3Wide.Dot(boundingPlaneBundle.Normal, slotClosestOnHull, out closestOnHullDot);
                 var distance = GetDistanceAlongNormal(closestOnHullDot - boundingPlaneBundle.Offset, dot, slotBoundingPlaneEpsilonBundle);
-                //Equal distances only matter if no face looks along the contact normal. Even then, we must terminate with some valid result.
+                //If distances are equal, the better aligned face wins. That also gives a valid result if no face looks along the contact normal.
                 var useCandidate = Vector.BitwiseOr(
                     Vector.LessThan(distance, bestDistanceBundle),
                     Vector.BitwiseAnd(Vector.Equals(distance, bestDistanceBundle), Vector.GreaterThan(dot, bestFaceDotBundle)));
