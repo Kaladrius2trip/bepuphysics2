@@ -1279,6 +1279,30 @@ public class TireTests
         InRange(Radius - 0.1f, 5, rig.W.Pose.Position.Y, "height of the axle");
     }
 
+    /// <summary>
+    /// A body can lose its shape between collision detection and the solver. The tire can't be measured against it again then.
+    /// </summary>
+    [Fact]
+    public void ShapesCanBeRemovedBeforeTheSolverRuns()
+    {
+        using var rig = new Rig();
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+        var body = rig.Dynamic(new Box(4, 0.2f, 0.5f), new Vector3(0, 0.1f, 1), 1000);
+        Roll(rig, 15);
+        var isRemoving = false;
+        rig.Simulation.Timestepper.CollisionsDetected += (_, _) =>
+        {
+            if (isRemoving)
+                rig.Simulation.Bodies.SetShape(body, default);
+            isRemoving = false;
+        };
+        rig.Run(0.05f);
+        isRemoving = true;
+        rig.Run(0.5f);
+        InRange(Radius - 0.1f, 5, rig.W.Pose.Position.Y, "height of the axle");
+    }
+
     [Fact]
     public void ThingsThatPassByDontWakeASleepingWheel()
     {
