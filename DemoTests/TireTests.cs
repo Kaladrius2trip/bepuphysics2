@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Collidables;
+using BepuPhysics.CollisionDetection;
 using BepuPhysics.Constraints;
 using BepuUtilities;
 using BepuUtilities.Memory;
@@ -25,6 +26,26 @@ public class TireTests
     readonly ITestOutputHelper output;
     public TireTests(ITestOutputHelper output) => this.output = output;
 
+    /// <summary>
+    /// Makes everything that the tires touch as soft as sand.
+    /// </summary>
+    struct SoftGroundCallbacks : INarrowPhaseCallbacks
+    {
+        public CarCallbacks Car;
+        public float RollingResistance;
+        public void Initialize(Simulation simulation) => Car.Initialize(simulation);
+        public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float speculativeMargin) => Car.AllowContactGeneration(workerIndex, a, b, ref speculativeMargin);
+        public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB) => true;
+        public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, out PairMaterialProperties pairMaterial) where TManifold : unmanaged, IContactManifold<TManifold>
+        {
+            pairMaterial = default;
+            Car.Tires.Value.TryReport(workerIndex, pair, ref manifold, 1, RollingResistance);
+            return false;
+        }
+        public bool ConfigureContactManifold(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB, ref ConvexContactManifold manifold) => true;
+        public void Dispose() => Car.Dispose();
+    }
+
     sealed class Rig : IDisposable
     {
         public readonly BufferPool Pool = new();
@@ -37,12 +58,16 @@ public class TireTests
         readonly List<TirePatchForces> forces = new();
         readonly ThreadDispatcher dispatcher;
 
-        public Rig(float dt = 1 / 60f, int substeps = 8, int iterations = 1, Vector3? gravity = null, int threads = 1)
+        public Rig(float dt = 1 / 60f, int substeps = 8, int iterations = 1, Vector3? gravity = null, int threads = 1, float? surfaceRollingResistance = null)
         {
             Dt = dt;
             var reference = new TiresReference();
-            Simulation = Simulation.Create(Pool, new CarCallbacks { Properties = Properties, Tires = reference },
-                new DemoPoseIntegratorCallbacks(gravity ?? new Vector3(0, -Gravity, 0), 0, 0), new SolveDescription(iterations, substeps));
+            var callbacks = new CarCallbacks { Properties = Properties, Tires = reference };
+            var integrator = new DemoPoseIntegratorCallbacks(gravity ?? new Vector3(0, -Gravity, 0), 0, 0);
+            var solve = new SolveDescription(iterations, substeps);
+            Simulation = surfaceRollingResistance is float resistance ?
+                Simulation.Create(Pool, new SoftGroundCallbacks { Car = callbacks, RollingResistance = resistance }, integrator, solve) :
+                Simulation.Create(Pool, callbacks, integrator, solve);
             Tires = reference.Value = new Tires(Simulation);
             if (threads > 1)
                 dispatcher = new ThreadDispatcher(threads);
@@ -208,6 +233,59 @@ public class TireTests
         //The wheel's own inertia is rolled along, too.
         InRange(0.1f, 0.14f, (start - rig.C.Velocity.Linear.Z) / 2, "deceleration by rolling resistance");
         InRange(-1e-4f, 1e-4f, rig.W.Pose.Position.X, "sideways drift");
+    }
+
+    /// <summary>
+    /// Speed and distance after a while on soft ground. The slope is height per length, and the ground can have low steps.
+    /// </summary>
+    static (float Speed, float Distance) RollOnSoftGround(float? resistance, float speed, float duration, float slope = 0, bool isUneven = false)
+    {
+        var angle = MathF.Atan(slope);
+        using var rig = new Rig(gravity: new Vector3(0, -MathF.Cos(angle), MathF.Sin(angle)) * Gravity, surfaceRollingResistance: resistance);
+        rig.Ground();
+        for (int i = 0; isUneven && i < 30; ++i)
+            rig.Static(new Box(4, 1, 0.5f), new Vector3(0, -0.49f, 2 + i));
+        rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+        KeepAwake(rig);
+        Roll(rig, speed, Radius - Deflection);
+        rig.Run(duration);
+        return (rig.C.Velocity.Linear.Z, rig.C.Pose.Position.Z);
+    }
+
+    [Theory]
+    [InlineData(0.1f, false)]
+    [InlineData(0.3f, false)]
+    [InlineData(0.1f, true)]
+    [InlineData(0.3f, true)]
+    public void SoftGroundSlowsWheelsDown(float resistance, bool isUneven)
+    {
+        const float mass = Load / Gravity;
+        //The wheel turns like a disk, so half of its mass has to be slowed down in addition. The torque is relative to the full radius, but the wheel stands lower.
+        var deceleration = resistance * Load / (mass + WheelMass * 0.5f) * (Radius / (Radius - Deflection));
+        var (speed, _) = RollOnSoftGround(resistance, 10, 1, isUneven: isUneven);
+        output.WriteLine($"{speed} m/s");
+        //Steps cost some speed of their own. The same ride on hard ground shows how much.
+        var lost = isUneven ? 10 - RollOnSoftGround(0, 10, 1, isUneven: true).Speed : 0;
+        output.WriteLine($"expected {10 - deceleration}, steps cost {lost}");
+        InRange(10 - deceleration - lost - 0.05f, 10 - deceleration + 0.05f, speed, "speed after a second");
+    }
+
+    [Fact]
+    public void SoftGroundHoldsWheelsOnASlope()
+    {
+        var (speed, distance) = RollOnSoftGround(0.3f, 0, 10, 0.1f);
+        InRange(-1e-3f, 1e-3f, speed, "speed on a slope that is flatter than the resistance");
+        InRange(-0.02f, 0.02f, distance, "distance on a slope that is flatter than the resistance");
+        InRange(1, 10, RollOnSoftGround(0.05f, 0, 10, 0.1f).Speed, "speed on a slope that is steeper than the resistance");
+    }
+
+    [Fact]
+    public void HardGroundLeavesTheRollingResistanceToTheTire()
+    {
+        var usual = RollOnSoftGround(null, 10, 2);
+        Assert.Equal(usual, RollOnSoftGround(0, 10, 2));
+        //Less than what the tire has anyway.
+        Assert.Equal(usual, RollOnSoftGround(0.001f, 10, 2));
     }
 
     /// <summary>
