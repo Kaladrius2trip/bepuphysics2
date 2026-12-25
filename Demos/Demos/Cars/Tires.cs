@@ -781,7 +781,8 @@ public sealed unsafe class Tires : IDisposable
         for (int i = 0; i < tire.ReportCount; ++i)
         {
             var other = reports[tire.ReportStart + i].Other;
-            if (other.Mobility == CollidableMobility.Static ? !simulation.Statics.StaticExists(other.StaticHandle) : !simulation.Bodies.BodyExists(other.BodyHandle))
+            if (other.Mobility == CollidableMobility.Static ? !simulation.Statics.StaticExists(other.StaticHandle) :
+                !simulation.Bodies.BodyExists(other.BodyHandle) || !simulation.Bodies[other.BodyHandle].Collidable.Shape.Exists)
                 return false;
         }
         foreach (var patch in tire.Patches)
