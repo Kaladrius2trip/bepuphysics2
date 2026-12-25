@@ -424,6 +424,10 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                    slotHullOrientation, slotOffsetB, slotIndex, ref manifold);
             }
 
+            //Contacts of triangles are on the surface of the triangle.
+            Vector3Wide.Scale(localNormal, depth, out var triangleToHullOffset);
+            Vector3Wide.Subtract(closestOnHull, triangleToHullOffset, out var closestOnTriangle);
+            ConvexHullTestHelper.AddMissingContacts(closestOnTriangle, depth, depthThreshold, inactiveLanes, hullOrientation, offsetB, ref manifold);
             //The reduction does not assign the normal. Fill it in.
             Matrix3x3Wide.TransformWithoutOverlap(localNormal, hullOrientation, out manifold.Normal);
             //Mesh reductions also make use of a face contact flag in the feature id.

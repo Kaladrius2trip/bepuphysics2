@@ -64,14 +64,15 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void InsertContact(Vector3 slotSideEdgeCenter, Vector3 slotCylinderEdgeAxis, float t,
-            Vector3 hullFaceOrigin, Vector3 slotHullFaceNormal, float inverseDepthDenominator,
+            Vector3 hullFaceOrigin, Vector3 slotHullFaceNormal, float inverseDepthDenominator, float maximumDepth,
             in Matrix3x3 slotHullOrientation, Vector3 slotOffsetB, int featureId,
             ref Vector3Wide contactOffsetAWide, ref Vector<float> contactDepthWide, ref Vector<int> contactFeatureIdWide, ref Vector<int> contactExistsWide)
         {
             //Create max contact.
             var localPoint = slotSideEdgeCenter + slotCylinderEdgeAxis * t;
             //depth = dot(faceCenterB - pointOnFaceA, faceNormalB) / dot(faceNormalB, normal)
-            var contactDepth = Vector3.Dot(hullFaceOrigin - localPoint, slotHullFaceNormal) * inverseDepthDenominator;
+            //No point of the cylinder can be deeper along the normal than the refined depth. Without the limit, contacts next to a face that is steep to the normal would be projected far beyond the hull.
+            var contactDepth = MathF.Min(Vector3.Dot(hullFaceOrigin - localPoint, slotHullFaceNormal) * inverseDepthDenominator, maximumDepth);
             Matrix3x3.Transform(localPoint, slotHullOrientation, out var contactOffsetA);
             contactOffsetA += slotOffsetB;
             Vector3Wide.WriteFirst(contactOffsetA, ref contactOffsetAWide);
@@ -376,13 +377,13 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                     ref var slotManifold = ref GatherScatter.GetOffsetInstance(ref manifold, slotIndex);
                     InsertContact(
                         slotSideEdgeCenter, slotCylinderEdgeAxis, earliestExit,
-                        hullFaceOrigin, slotHullFaceNormal, inverseDepthDenominator, slotHullOrientation, slotOffsetB, 0,
+                        hullFaceOrigin, slotHullFaceNormal, inverseDepthDenominator, depth[slotIndex], slotHullOrientation, slotOffsetB, 0,
                         ref slotManifold.OffsetA0, ref slotManifold.Depth0, ref slotManifold.FeatureId0, ref slotManifold.Contact0Exists);
                     if (earliestExit - latestEntry > slotSideEdgeHalfLength * 1e-3f)
                     {
                         InsertContact(
                             slotSideEdgeCenter, slotCylinderEdgeAxis, latestEntry,
-                            hullFaceOrigin, slotHullFaceNormal, inverseDepthDenominator, slotHullOrientation, slotOffsetB, 1,
+                            hullFaceOrigin, slotHullFaceNormal, inverseDepthDenominator, depth[slotIndex], slotHullOrientation, slotOffsetB, 1,
                             ref slotManifold.OffsetA1, ref slotManifold.Depth1, ref slotManifold.FeatureId1, ref slotManifold.Contact1Exists);
                     }
                     else
@@ -404,6 +405,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             Vector3Wide.Add(manifold.OffsetA1, offset1, out manifold.OffsetA1);
             Vector3Wide.Add(manifold.OffsetA2, offset2, out manifold.OffsetA2);
             Vector3Wide.Add(manifold.OffsetA3, offset3, out manifold.OffsetA3);
+            ConvexHullTestHelper.AddMissingContacts(closestOnHull, depth, depthThreshold, inactiveLanes, hullOrientation, offsetB, ref manifold);
         }
 
         public static void Test(ref CylinderWide a, ref ConvexHullWide b, ref Vector<float> speculativeMargin, ref Vector3Wide offsetB, ref QuaternionWide orientationB, int pairCount, out Convex4ContactManifoldWide manifold)

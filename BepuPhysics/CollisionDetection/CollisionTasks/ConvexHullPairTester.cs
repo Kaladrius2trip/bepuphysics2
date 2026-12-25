@@ -221,6 +221,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                 Vector3Wide.ReadSlot(ref offsetB, slotIndex, out var slotOffsetB);
                 ManifoldCandidateHelper.Reduce(candidates, candidateCount, slotFaceNormalA, 1f / Vector3.Dot(slotFaceNormalA, slotLocalNormal), cachedEdges[0].Vertex, bFaceOrigin, bFaceX, bFaceY, epsilonScale[slotIndex], depthThreshold[slotIndex], slotOrientationB, slotOffsetB, slotIndex, ref manifold);
             }
+            ConvexHullTestHelper.AddMissingContacts(closestOnB, depth, depthThreshold, inactiveLanes, rB, offsetB, ref manifold);
             Matrix3x3Wide.TransformWithoutOverlap(localNormal, rB, out manifold.Normal);
         }
 

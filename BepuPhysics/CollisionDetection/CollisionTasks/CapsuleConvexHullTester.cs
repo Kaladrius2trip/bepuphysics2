@@ -157,8 +157,10 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             Vector3Wide.Subtract(aToPointOnHullFace, localOffset1, out var contact1ToHullFace);
             Vector3Wide.Dot(contact0ToHullFace, faceNormalBundle, out var depthNumerator0);
             Vector3Wide.Dot(contact1ToHullFace, faceNormalBundle, out var depthNumerator1);
-            var unexpandedDepth0 = depthNumerator0 * inverseDepthDenominator;
-            var unexpandedDepth1 = depthNumerator1 * inverseDepthDenominator;
+            //No point of the capsule can be deeper along the normal than the refined depth. Without the limit, contacts next to a face that is steep to the normal would be projected far beyond the hull.
+            var maximumUnexpandedDepth = depth - a.Radius;
+            var unexpandedDepth0 = Vector.Min(depthNumerator0 * inverseDepthDenominator, maximumUnexpandedDepth);
+            var unexpandedDepth1 = Vector.Min(depthNumerator1 * inverseDepthDenominator, maximumUnexpandedDepth);
             manifold.Depth0 = a.Radius + unexpandedDepth0;
             manifold.Depth1 = a.Radius + unexpandedDepth1;
             manifold.FeatureId0 = Vector<int>.Zero;
@@ -176,6 +178,11 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             Vector3Wide.Add(manifold.OffsetA0, contactOffset0, out manifold.OffsetA0);
             Vector3Wide.Add(manifold.OffsetA1, contactOffset1, out manifold.OffsetA1);
 
+            var missingContacts = ConvexHullTestHelper.GetLanesMissingContacts(Vector.BitwiseOr(manifold.Contact0Exists, manifold.Contact1Exists), inactiveLanes, depth, depthThreshold);
+            Matrix3x3Wide.TransformWithoutOverlap(aToPointOnHullFace, hullOrientation, out var closestOffsetA);
+            Vector3Wide.ConditionalSelect(missingContacts, closestOffsetA, manifold.OffsetA0, out manifold.OffsetA0);
+            manifold.Depth0 = Vector.ConditionalSelect(missingContacts, depth, manifold.Depth0);
+            manifold.Contact0Exists = Vector.BitwiseOr(manifold.Contact0Exists, missingContacts);
         }
 
         public static void Test(ref CapsuleWide a, ref ConvexHullWide b, ref Vector<float> speculativeMargin, ref Vector3Wide offsetB, ref QuaternionWide orientationB, int pairCount, out Convex2ContactManifoldWide manifold)
