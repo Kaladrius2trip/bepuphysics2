@@ -91,57 +91,119 @@ public static class HullContactTests
         pool.Clear();
     }
 
-    struct ContactCountCallbacks : ICollisionCallbacks
+    struct DeepestContactCallbacks : ICollisionCallbacks
     {
-        public List<int> PairsWithoutContacts;
+        public (float Depth, Vector3 Normal, Vector3 OffsetA)[] Deepest;
         public bool AllowCollisionTesting(int pairId, int childA, int childB) => true;
         public void OnChildPairCompleted(int pairId, int childA, int childB, ref ConvexContactManifold manifold) { }
         public void OnPairCompleted<TManifold>(int pairId, ref TManifold manifold) where TManifold : unmanaged, IContactManifold<TManifold>
         {
-            if (manifold.Count == 0)
-                PairsWithoutContacts.Add(pairId);
+            Deepest[pairId].Depth = float.MinValue;
+            for (int i = 0; i < manifold.Count; ++i)
+            {
+                manifold.GetContact(i, out var offset, out var normal, out var depth, out _);
+                if (depth > Deepest[pairId].Depth)
+                    Deepest[pairId] = (depth, normal, offset);
+            }
         }
     }
 
+    static float FindExtent(in ConvexHull hull, Quaternion orientation, Vector3 direction)
+    {
+        var extent = float.MinValue;
+        for (int i = 0; i < hull.Points.Length * Vector<float>.Count; ++i)
+        {
+            hull.GetPoint(i, out var point);
+            extent = MathF.Max(extent, Vector3.Dot(Vector3.Transform(point, orientation), direction));
+        }
+        return extent;
+    }
+
     /// <summary>
-    /// The planes of several faces of a thin hull pass close to the closest point, so the other shape can miss the chosen face. There must be a contact anyway.
+    /// The planes of several faces of a thin hull pass close to the closest point, so the other shape can miss the chosen face. There must be a contact in the right place anyway.
     /// </summary>
     [Theory]
-    [InlineData(0.01f, 1, 0.01f)]
-    [InlineData(0.003f, 1, 0.003f)]
-    [InlineData(1, 0.01f, 1)]
-    [InlineData(1, 0.001f, 1)]
-    public static void OverlappingThinHullsHaveContacts(float width, float height, float length)
+    [InlineData("Box", true)]
+    [InlineData("Hull", true)]
+    [InlineData("Cylinder", true)]
+    [InlineData("Capsule", true)]
+    [InlineData("Triangle", true)]
+    [InlineData("Box", false)]
+    [InlineData("Hull", false)]
+    [InlineData("Cylinder", false)]
+    [InlineData("Capsule", false)]
+    [InlineData("Triangle", false)]
+    public static void OverlappingThinHullsHaveContacts(string other, bool isPlate)
     {
+        const float margin = 0.01f;
         var pool = new BufferPool();
         var shapes = new Shapes(pool, 16);
         var registry = DefaultTypes.CreateDefaultCollisionTaskRegistry();
         var random = new Random(5);
-        var size = new Vector3(width, height, length);
+        var size = isPlate ? new Vector3(1, 0.001f, 1) : new Vector3(0.003f, 1, 0.003f);
+        Vector3 RandomPoint(float extent) => new(Range(random, -extent, extent), Range(random, -extent, extent), Range(random, -extent, extent));
         var hulls = new List<TypedIndex>();
         while (hulls.Count < 50)
         {
             var points = new Vector3[random.Next(6, 30)];
             for (int i = 0; i < points.Length; ++i)
-                points[i] = new Vector3(Range(random, -1, 1), Range(random, -1, 1), Range(random, -1, 1)) * size;
+                points[i] = RandomPoint(1) * size;
             if (ConvexHullHelper.CreateShape(points, pool, out _, out var hull))
                 hulls.Add(shapes.Add(hull));
         }
-        var box = new Box(1, 1, 1);
-        var boxIndex = shapes.Add(box);
-        const int count = 20000;
-        var callbacks = new ContactCountCallbacks { PairsWithoutContacts = new List<int>() };
-        var batcher = new CollisionBatcher<ContactCountCallbacks>(pool, shapes, registry, Dt, callbacks);
-        Quaternion RandomOrientation() => Quaternion.Normalize(new Quaternion(Range(random, -1, 1), Range(random, -1, 1), Range(random, -1, 1), Range(random, 0.1f, 1)));
+        var triangle = new Triangle(new Vector3(-1, 0, -1), new Vector3(1, 0, -1), new Vector3(0, 0, 1));
+        var otherIndex = other switch
+        {
+            "Box" => shapes.Add(new Box(1, 1, 1)),
+            "Hull" => shapes.Add(new ConvexHull(CreatePrism(6, 0.6f, 1), pool, out _)),
+            "Cylinder" => shapes.Add(new Cylinder(0.5f, 1)),
+            "Capsule" => shapes.Add(new Capsule(0.5f, 1)),
+            _ => shapes.Add(triangle)
+        };
+        const int count = 50000;
+        var pairs = new (int Hull, Vector3 HullToOther, Quaternion HullOrientation, Quaternion OtherOrientation)[count];
+        var callbacks = new DeepestContactCallbacks { Deepest = new (float, Vector3, Vector3)[count] };
+        var batcher = new CollisionBatcher<DeepestContactCallbacks>(pool, shapes, registry, Dt, callbacks);
+        Quaternion RandomOrientation() => Quaternion.Normalize(new Quaternion(RandomPoint(1), Range(random, 0.1f, 1)));
         for (int i = 0; i < count; ++i)
         {
-            //The center of the hull is in the box, so they always overlap.
-            var orientationB = RandomOrientation();
-            var hullToBox = Vector3.Transform(new Vector3(Range(random, -0.5f, 0.5f), Range(random, -0.5f, 0.5f), Range(random, -0.5f, 0.5f)), orientationB);
-            batcher.Add(hulls[random.Next(hulls.Count)], boxIndex, hullToBox, RandomOrientation(), orientationB, 0.01f, new PairContinuation(i));
+            //The center of the hull is in the other shape, so they always overlap or, for triangles, almost touch.
+            //Triangles only collide on one side, so the hull lies on that side, almost parallel to the triangle and within the margin.
+            var orientation = RandomOrientation();
+            var hullOrientation = RandomOrientation();
+            var center = RandomPoint(0.35f);
+            if (other == "Triangle")
+            {
+                center = new Vector3(Range(random, -0.2f, 0.2f), 0.005f, Range(random, -0.5f, 0));
+                var lying = isPlate ? Quaternion.CreateFromAxisAngle(Vector3.UnitY, Range(random, 0, MathF.Tau)) :
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, Range(random, 0, MathF.Tau));
+                hullOrientation = Quaternion.Normalize(orientation * new Quaternion(Range(random, -1e-3f, 1e-3f), 0, Range(random, -1e-3f, 1e-3f), 1) * lying);
+            }
+            pairs[i] = (random.Next(hulls.Count), Vector3.Transform(-center, orientation), hullOrientation, orientation);
+            batcher.Add(hulls[pairs[i].Hull], otherIndex, pairs[i].HullToOther, pairs[i].HullOrientation, orientation, margin, new PairContinuation(i));
         }
         batcher.Flush();
-        Assert.True(callbacks.PairsWithoutContacts.Count == 0, $"{callbacks.PairsWithoutContacts.Count} of {count} pairs have no contacts.");
+        int missing = 0, wrong = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            var (depth, normal, offset) = callbacks.Deepest[i];
+            if (!(depth >= -margin))
+            {
+                ++missing;
+                continue;
+            }
+            //Contacts with the round side of cylinders and capsules are clamped to the side instead of the hull's face, so they can be next to a thin hull.
+            if (other == "Cylinder" || other == "Capsule")
+                continue;
+            //The contact can be on the surface of either shape, so it's within the hull if looked at along the normal.
+            ref var hull = ref shapes.GetShape<ConvexHull>(hulls[pairs[i].Hull].Index);
+            var orientation = pairs[i].HullOrientation;
+            Helpers.BuildOrthonormalBasis(normal, out var x, out var y);
+            if (Vector3.Dot(offset, x) > FindExtent(hull, orientation, x) + 1e-2f || Vector3.Dot(offset, -x) > FindExtent(hull, orientation, -x) + 1e-2f ||
+                Vector3.Dot(offset, y) > FindExtent(hull, orientation, y) + 1e-2f || Vector3.Dot(offset, -y) > FindExtent(hull, orientation, -y) + 1e-2f)
+                ++wrong;
+        }
+        Assert.True(missing == 0 && wrong == 0, $"{missing} of {count} pairs have no contacts, {wrong} have contacts in the wrong place.");
         shapes.Dispose();
         pool.Clear();
     }

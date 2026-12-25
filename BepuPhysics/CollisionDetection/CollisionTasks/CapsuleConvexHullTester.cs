@@ -181,7 +181,6 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             Vector3Wide.ConditionalSelect(missingContacts, closestOffsetA, manifold.OffsetA0, out manifold.OffsetA0);
             manifold.Depth0 = Vector.ConditionalSelect(missingContacts, depth, manifold.Depth0);
             manifold.Contact0Exists = Vector.BitwiseOr(manifold.Contact0Exists, missingContacts);
-
         }
 
         public static void Test(ref CapsuleWide a, ref ConvexHullWide b, ref Vector<float> speculativeMargin, ref Vector3Wide offsetB, ref QuaternionWide orientationB, int pairCount, out Convex2ContactManifoldWide manifold)

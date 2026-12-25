@@ -95,14 +95,17 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
         }
 
         /// <summary>
-        /// Adds a contact at the closest point to all lanes that should have contacts, but have none.
+        /// Puts a contact at the closest point into the first slot of all lanes that should have contacts, but have none within the depth threshold.
         /// </summary>
         public static void AddMissingContacts(in Vector3Wide localClosestPoint, in Vector<float> depth, in Vector<float> depthThreshold, in Vector<int> inactiveLanes,
             in Matrix3x3Wide hullOrientation, in Vector3Wide offsetB, ref Convex4ContactManifoldWide manifold)
         {
-            var anyContactExists = Vector.BitwiseOr(
-                Vector.BitwiseOr(manifold.Contact0Exists, manifold.Contact1Exists),
-                Vector.BitwiseOr(manifold.Contact2Exists, manifold.Contact3Exists));
+            //Contacts on the side of a cylinder exist even if they are too far away to matter, so check the depths too.
+            var contact0Matters = Vector.BitwiseAnd(manifold.Contact0Exists, Vector.GreaterThanOrEqual(manifold.Depth0, depthThreshold));
+            var contact1Matters = Vector.BitwiseAnd(manifold.Contact1Exists, Vector.GreaterThanOrEqual(manifold.Depth1, depthThreshold));
+            var contact2Matters = Vector.BitwiseAnd(manifold.Contact2Exists, Vector.GreaterThanOrEqual(manifold.Depth2, depthThreshold));
+            var contact3Matters = Vector.BitwiseAnd(manifold.Contact3Exists, Vector.GreaterThanOrEqual(manifold.Depth3, depthThreshold));
+            var anyContactExists = Vector.BitwiseOr(Vector.BitwiseOr(contact0Matters, contact1Matters), Vector.BitwiseOr(contact2Matters, contact3Matters));
             var missing = GetLanesMissingContacts(anyContactExists, inactiveLanes, depth, depthThreshold);
             if (Vector.EqualsAll(missing, Vector<int>.Zero))
                 return;

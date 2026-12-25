@@ -65,31 +65,43 @@ public static class ThinHullFaceTests
 
     /// <summary>
     /// The face choice must not depend on how well the hull builder works, so this takes the faces that look along the contact normal away from an intact hull.
-    /// The bounding planes of a box leave unused slots in a bundle for all vector widths.
+    /// The number of faces leaves unused slots in a bundle for all vector widths. The best aligned of the remaining faces must be chosen, whatever bundle it is in.
     /// </summary>
-    [Fact]
-    public static void ChosenFaceExistsWhenNoFaceLooksAlongNormal()
+    [Theory]
+    [InlineData(1, 2, 3)]
+    [InlineData(-3, 2, 1)]
+    [InlineData(-1, -2, -3)]
+    [InlineData(3, 1, -2)]
+    public static void ChosenFaceExistsWhenNoFaceLooksAlongNormal(float x, float y, float z)
     {
         var pool = new BufferPool();
         Helpers.FillVectorWithLaneIndices(out var laneIndices);
-        var points = new Vector3[8];
-        for (int i = 0; i < points.Length; ++i)
-            points[i] = new Vector3((i & 1) * 2 - 1, (i & 2) - 1, ((i & 4) >> 1) - 1);
+        const int sides = 32;
+        var points = new Vector3[sides * 2];
+        for (int i = 0; i < sides; ++i)
+        {
+            var (sin, cos) = MathF.SinCos(i * MathF.Tau / sides);
+            points[2 * i] = new Vector3(cos, 1, sin);
+            points[2 * i + 1] = new Vector3(cos, -1, sin);
+        }
         Assert.True(ConvexHullHelper.CreateShape(points, pool, out _, out var hull));
-        var normal = Vector3.Normalize(new Vector3(1, 2, 3));
+        var normal = Vector3.Normalize(new Vector3(x, y, z));
         int faceCount = hull.FaceToVertexIndicesStart.Length;
+        var bestDot = float.MinValue;
         for (int i = 0; i < faceCount; ++i)
         {
             BundleIndexing.GetBundleIndices(i, out var bundleIndex, out var innerIndex);
             Vector3Wide.ReadSlot(ref hull.BoundingPlanes[bundleIndex].Normal, innerIndex, out var faceNormal);
             if (Vector3.Dot(faceNormal, normal) > 0)
                 Vector3Wide.WriteSlot(-faceNormal, innerIndex, ref hull.BoundingPlanes[bundleIndex].Normal);
+            bestDot = MathF.Max(bestDot, -MathF.Abs(Vector3.Dot(faceNormal, normal)));
         }
         Vector3Wide.Broadcast(normal, out var wideNormal);
         Vector3Wide.Broadcast(FindSupport(hull, normal), out var wideSupport);
         var epsilon = new Vector<float>(1e-3f);
-        ConvexHullTestHelper.PickRepresentativeFace(ref hull, 0, ref wideNormal, wideSupport, laneIndices, ref epsilon, out _, out _, out var faceIndex);
+        ConvexHullTestHelper.PickRepresentativeFace(ref hull, 0, ref wideNormal, wideSupport, laneIndices, ref epsilon, out var chosenNormal, out _, out var faceIndex);
         Assert.InRange(faceIndex, 0, faceCount - 1);
+        Assert.Equal(bestDot, Vector3.Dot(chosenNormal, normal), 5);
         hull.Dispose(pool);
         pool.Clear();
     }
