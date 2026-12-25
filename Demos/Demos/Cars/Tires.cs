@@ -326,12 +326,13 @@ public sealed unsafe class Tires : IDisposable
     public TireDescription GetDescription(BodyHandle wheel) => Get(wheel).Description;
 
     /// <summary>
-    /// Changes the rubber of a tire. The numbers of cells can't change.
+    /// Changes the rubber of a tire. Its patches stay, with the deflection that holds a wheel on a slope. The numbers of sectors, lanes and rings can't change. Does not wake the wheel up.
     /// </summary>
     public void SetDescription(BodyHandle wheel, in TireDescription description)
     {
         var tire = Get(wheel);
-        if (CellCount(description) != tire.CellPressures.Length)
+        ref var old = ref tire.Description;
+        if (description.Sectors != old.Sectors || description.Lanes != old.Lanes || description.Rings != old.Rings)
             throw new ArgumentException("The numbers of cells can't change.");
         tire.Description = description;
     }

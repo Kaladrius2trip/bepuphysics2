@@ -236,6 +236,65 @@ public class TireTests
     }
 
     /// <summary>
+    /// Leaves a wheel standing across a slope of 10 degrees for two seconds, where only the sideways grip holds it.
+    /// </summary>
+    static Vector3 StandOnSlope(Action<Rig> beforeStep = null)
+    {
+        var (sin, cos) = MathF.SinCos(MathF.PI / 18);
+        using var rig = new Rig(gravity: new Vector3(sin, -cos, 0) * Gravity);
+        rig.Ground();
+        rig.AddWheel(new Vector3(0, Radius - Deflection, 0));
+        KeepAwake(rig);
+        for (int i = 0; i < 120; ++i)
+        {
+            beforeStep?.Invoke(rig);
+            rig.Step();
+        }
+        return rig.W.Pose.Position;
+    }
+
+    [Fact]
+    public void ChangedTiresKeepTheirDeflection()
+    {
+        var still = StandOnSlope();
+        InRange(-0.02f, 0.02f, still.X, "sideways motion");
+        //The same tire again changes nothing at all.
+        Assert.Equal(still, StandOnSlope(rig => rig.Tires.SetDescription(rig.Wheel, rig.Tires.GetDescription(rig.Wheel))));
+
+        var leaking = StandOnSlope(rig =>
+        {
+            var tire = rig.Tires.GetDescription(rig.Wheel);
+            tire.TreadStiffness *= 0.998f;
+            rig.Tires.SetDescription(rig.Wheel, tire);
+        });
+        output.WriteLine($"still {still}, leaking {leaking}");
+        InRange(-0.02f, 0.02f, leaking.X - still.X, "sideways motion because of the leak");
+        InRange(-0.02f, -0.002f, leaking.Y - still.Y, "change in height because of the leak");
+
+        //A new tire in every step forgets how far it was bent, and creeps down the slope.
+        var replaced = StandOnSlope(rig =>
+        {
+            var tire = rig.Tires.GetDescription(rig.Wheel);
+            rig.Tires.Remove(rig.Wheel);
+            rig.Tires.Add(rig.Wheel, tire);
+        });
+        output.WriteLine($"replaced {replaced}");
+        InRange(0.05f, 100, replaced.X - leaking.X, "sideways motion with new tires");
+    }
+
+    [Fact]
+    public void ChangedTiresKeepTheirCells()
+    {
+        using var rig = new Rig();
+        rig.AddWheel(default);
+        var tire = rig.Tires.GetDescription(rig.Wheel);
+        Assert.Throws<ArgumentException>(() => rig.Tires.SetDescription(rig.Wheel, tire with { Lanes = tire.Lanes + 1 }));
+        //As many cells as before, but in another order.
+        Assert.Throws<ArgumentException>(() => rig.Tires.SetDescription(rig.Wheel, tire with { Lanes = tire.Lanes + 2, Rings = tire.Rings - 1 }));
+        rig.Tires.SetDescription(rig.Wheel, tire);
+    }
+
+    /// <summary>
     /// Speed and distance after a while on soft ground. The slope is height per length, and the ground can have low steps.
     /// </summary>
     static (float Speed, float Distance) RollOnSoftGround(float? resistance, float speed, float duration, float slope = 0, bool isUneven = false)
