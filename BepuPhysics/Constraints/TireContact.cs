@@ -39,13 +39,25 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public Vector3 Longitudinal;
         /// <summary>
-        /// Normal forces at the measured pose according to each line of the force curve.
+        /// Normal forces of the rubber at the measured pose according to each line of the force curve.
         /// </summary>
-        public Vector4 Forces;
+        public Vector3 Forces;
         /// <summary>
         /// Slopes of the lines of the force curve in units of force per unit of compression. Must be nonnegative.
         /// </summary>
-        public Vector4 Stiffnesses;
+        public Vector3 Stiffnesses;
+        /// <summary>
+        /// Compression at which the rim touches the surface. Unlike the rubber, the rim does not spring back: it only stops the wheel.
+        /// </summary>
+        public float RimCompression;
+        /// <summary>
+        /// Stiffness of the rim in units of force per unit of compression. Must be nonnegative.
+        /// </summary>
+        public float RimStiffness;
+        /// <summary>
+        /// 1 if the patch was measured where the bodies will be after their poses are integrated for the next substep, so that the motion until then must not be added to the compression again. 0 otherwise.
+        /// </summary>
+        public float MeasuredAhead;
         /// <summary>
         /// Compression along the normal since the forces were measured. 0 for a newly measured patch.
         /// </summary>
@@ -59,7 +71,7 @@ namespace BepuPhysics.Constraints
         /// </summary>
         public Vector2 Tilt;
         /// <summary>
-        /// Duration by which the force curve looks ahead along the current velocity. This is what damps the tire.
+        /// Damping of the rubber and the rim relative to their stiffness.
         /// </summary>
         public float DampingTime;
         /// <summary>
@@ -157,8 +169,11 @@ namespace BepuPhysics.Constraints
         public Vector3Wide Normal;
         public Vector3Wide Axis;
         public Vector3Wide Longitudinal;
-        public Vector4Wide Forces;
-        public Vector4Wide Stiffnesses;
+        public Vector3Wide Forces;
+        public Vector3Wide Stiffnesses;
+        public Vector<float> RimCompression;
+        public Vector<float> RimStiffness;
+        public Vector<float> MeasuredAhead;
         public Vector<float> Compression;
         public Vector2Wide Spread;
         public Vector2Wide Tilt;
@@ -341,6 +356,11 @@ namespace BepuPhysics.Constraints
         }
 
         /// <summary>
+        /// Duration in which a rim that is inside of a surface is pushed out, in units of <see cref="TirePatch.DampingTime"/>.
+        /// </summary>
+        const float RimRecovery = 10;
+
+        /// <summary>
         /// Computes the row of the normal force. A round tire looks the same after any turn about its axle, so spin can't compress it, and pressure can't change the spin.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -423,8 +443,10 @@ namespace BepuPhysics.Constraints
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static void UpdateCompression(in Vector<float> dt, in Vector3Wide offsetB, in BodyVelocityWide wsvA, in BodyVelocityWide wsvB, ref TirePatchWide patch)
+        public static void UpdateCompression(Vector<float> dt, in Vector3Wide offsetB, in BodyVelocityWide wsvA, in BodyVelocityWide wsvB, ref TirePatchWide patch)
         {
+            dt *= Vector<float>.One - patch.MeasuredAhead;
+            patch.MeasuredAhead = Vector<float>.Zero;
             var normal = ComputeNormalRow(patch, patch.Offset - offsetB);
             patch.Compression -= (normal.Velocity(wsvA, wsvB) + patch.PassingSpeed) * dt;
             ComputeTiltAxes(patch, out var forward, out var sideways);
@@ -462,9 +484,10 @@ namespace BepuPhysics.Constraints
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static Vector<float> EvaluateLine(in Vector<float> force, in Vector<float> stiffness, in Vector<float> compression, in Vector<float> lookahead, in Vector<float> velocity, in Vector<float> response, in Vector<float> dt)
+        static Vector<float> EvaluateLine(in Vector<float> force, in Vector<float> stiffness, in Vector<float> damping, in Vector<float> velocity, in Vector<float> response, in Vector<float> dt)
         {
-            return dt * (force + stiffness * (compression - lookahead * velocity)) / (Vector<float>.One + dt * stiffness * lookahead * response);
+            var gain = stiffness * dt + damping;
+            return dt * (force - gain * velocity) / (Vector<float>.One + dt * gain * response);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -477,28 +500,34 @@ namespace BepuPhysics.Constraints
             ComputeRows(patch, offsetB, out var normal, out var longitudinal, out var lateral);
 
             //Normal force. For each line of the force curve, find the impulse that is consistent with the velocity that it leads to:
-            //impulse = dt * (force + stiffness * (compression - lookahead * endVelocity)), endVelocity = velocityWithoutImpulse + response * impulse
+            //impulse = dt * (force - (dt * stiffness + damping) * endVelocity), endVelocity = velocityWithoutImpulse + response * impulse
             //Every right hand side decreases with the impulse, so the solution for the maximum of all lines is the maximum of their solutions.
             var response = normal.Response(normal, inertiaA, inertiaB);
             var velocityWithoutImpulse = normal.Velocity(wsvA, wsvB) + patch.PassingSpeed - response * impulses.Normal;
             var lookahead = dt + patch.DampingTime;
-            var normalImpulse = Vector.Max(
-                Vector.Max(
-                    EvaluateLine(patch.Forces.X, patch.Stiffnesses.X, patch.Compression, lookahead, velocityWithoutImpulse, response, dt),
-                    EvaluateLine(patch.Forces.Y, patch.Stiffnesses.Y, patch.Compression, lookahead, velocityWithoutImpulse, response, dt)),
-                Vector.Max(
-                    EvaluateLine(patch.Forces.Z, patch.Stiffnesses.Z, patch.Compression, lookahead, velocityWithoutImpulse, response, dt),
-                    EvaluateLine(patch.Forces.W, patch.Stiffnesses.W, patch.Compression, lookahead, velocityWithoutImpulse, response, dt)));
-            normalImpulse = Vector.Max(zero, normalImpulse);
-            normal.Apply(normalImpulse - impulses.Normal, inertiaA, inertiaB, ref wsvA, ref wsvB);
-            impulses.Normal = normalImpulse;
-
-            //The rubber pushes back against tilting as stiffly as it does against compression.
             var force0 = patch.Forces.X + patch.Stiffnesses.X * patch.Compression;
             var force1 = patch.Forces.Y + patch.Stiffnesses.Y * patch.Compression;
             var force2 = patch.Forces.Z + patch.Stiffnesses.Z * patch.Compression;
             var stiffness = Vector.ConditionalSelect(Vector.GreaterThan(force1, force0), patch.Stiffnesses.Y, patch.Stiffnesses.X);
             stiffness = Vector.ConditionalSelect(Vector.GreaterThan(force2, Vector.Max(force0, force1)), patch.Stiffnesses.Z, stiffness);
+            //Rubber that doesn't touch anything yet damps nothing. Otherwise a fast wheel would be hit by surfaces that it is only about to reach.
+            var damping = Vector.ConditionalSelect(Vector.GreaterThan(Vector.Max(force0, Vector.Max(force1, force2)), zero), stiffness * patch.DampingTime, zero);
+            var normalImpulse = Vector.Max(
+                Vector.Max(
+                    EvaluateLine(force0, patch.Stiffnesses.X, damping, velocityWithoutImpulse, response, dt),
+                    EvaluateLine(force1, patch.Stiffnesses.Y, damping, velocityWithoutImpulse, response, dt)),
+                EvaluateLine(force2, patch.Stiffnesses.Z, damping, velocityWithoutImpulse, response, dt));
+            //The rim stops at the surface. A rim that is inside already leaves slowly, because pushing it out quickly would return the energy of the impact and throw the wheel up:
+            //impulse = rimGain * (leavingVelocity - endVelocity)
+            var inside = patch.Compression - patch.RimCompression;
+            var leavingVelocity = inside / Vector.ConditionalSelect(Vector.GreaterThan(inside, zero), dt + new Vector<float>(RimRecovery) * patch.DampingTime, dt);
+            var rimGain = dt * patch.RimStiffness * lookahead;
+            normalImpulse = Vector.Max(normalImpulse, rimGain * (leavingVelocity - velocityWithoutImpulse) / (one + rimGain * response));
+            normalImpulse = Vector.Max(zero, normalImpulse);
+            normal.Apply(normalImpulse - impulses.Normal, inertiaA, inertiaB, ref wsvA, ref wsvB);
+            impulses.Normal = normalImpulse;
+
+            //The rubber pushes back against tilting as stiffly as it does against compression.
             ComputeTiltAxes(patch, out var forward, out var sideways);
             SolveTilt(forward, patch.Tilt.X, patch.Spread.X, stiffness, normalImpulse, lookahead, dt, inertiaA, inertiaB, ref impulses.Tilt.X, ref wsvA, ref wsvB);
             SolveTilt(sideways, patch.Tilt.Y, patch.Spread.Y, stiffness, normalImpulse, lookahead, dt, inertiaA, inertiaB, ref impulses.Tilt.Y, ref wsvA, ref wsvB);

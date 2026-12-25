@@ -505,10 +505,56 @@ public class TireTests
                         rig.Simulation.Solver.ApplyDescription(rig.Motor, new AngularAxisMotor { LocalAxisA = Y, TargetVelocity = rig.Spin, Settings = new MotorSettings(1e9f, 0) });
                         rig.Run(1, () => highest = MathF.Max(highest, rig.W.Pose.Position.Y));
                     }
-                    //At 30 m/s, the wheel moves by more than its radius in one timestep, so it is pushed for longer than it touches the edge. A rigid wheel rises to more than 2 m then.
-                    InRange(0, Radius + 3 * height + (speed > 25 ? 0.6f : 0.05f), highest, $"highest point of the axle at {speed} m/s on {height} m with friction {friction}");
+                    InRange(0, Radius + 3 * height + 0.05f, highest, $"highest point of the axle at {speed} m/s on {height} m with friction {friction}");
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// A wheel with an ordinary suspension crosses a kerb. How far it is thrown must not depend on how often the solver runs: at 30 m/s it covers half a meter per timestep, and must not hit the kerb with its rim just because of that.
+    /// </summary>
+    [Theory]
+    [InlineData(0.03f, MathF.PI / 2, 30)]
+    [InlineData(0.06f, MathF.PI / 2, 15)]
+    [InlineData(0.06f, MathF.PI / 2, 30)]
+    [InlineData(0.1f, 0.8f, 15)]
+    [InlineData(0.1f, MathF.PI / 2, 30)]
+    [InlineData(0.15f, 0.8f, 30)]
+    [InlineData(0.15f, MathF.PI / 2, 15)]
+    [InlineData(0.2f, MathF.PI / 2, 30)]
+    public void KerbsLiftASuspendedWheelTheSameAtAnyTimestep(float height, float angle, float speed)
+    {
+        float GetHighest(float dt, int substeps, int iterations)
+        {
+            using var rig = new Rig(dt, substeps, iterations);
+            rig.Ground();
+            var orientation = QuaternionEx.CreateFromAxisAngle(Y, -angle);
+            rig.Static(new Box(4, height * 2, 200), new RigidPose(QuaternionEx.Transform(X, orientation) * 2.35f, orientation));
+            var start = new Vector3(-0.3f * angle, Radius - Deflection, 0);
+            rig.Wheel = rig.Dynamic(new Cylinder(Radius, Width), new RigidPose(start, QuaternionEx.CreateFromAxisAngle(Z, -MathF.PI / 2)), WheelMass, 0);
+            rig.Tires.Add(rig.Wheel, TireDescription.Create(Radius, Width, Load, Deflection));
+            var bodyMass = Load / Gravity - WheelMass;
+            rig.Carriage = rig.Simulation.Bodies.Add(BodyDescription.CreateDynamic(start + new Vector3(0, 0.5f, 0), new BodyInertia { InverseMass = 1 / bodyMass }, default, -1));
+            rig.Properties.Allocate(rig.Carriage) = default;
+            var solver = rig.Simulation.Solver;
+            var suspension = new SpringSettings(5, 0.7f);
+            var reducedMass = bodyMass * WheelMass / (bodyMass + WheelMass);
+            var sag = bodyMass * Gravity / (reducedMass * suspension.AngularFrequency * suspension.AngularFrequency);
+            solver.Add(rig.Carriage, rig.Wheel, new PointOnLineServo { LocalDirection = Y, ServoSettings = ServoSettings.Default, SpringSettings = new SpringSettings(60, 1) });
+            solver.Add(rig.Carriage, rig.Wheel, new LinearAxisServo { LocalPlaneNormal = -Y, TargetOffset = 0.5f + sag, ServoSettings = ServoSettings.Default, SpringSettings = suspension });
+            solver.Add(rig.Carriage, rig.Wheel, new AngularHinge { LocalHingeAxisA = X, LocalHingeAxisB = Y, SpringSettings = new SpringSettings(120, 1) });
+            Roll(rig, speed, Radius - Deflection);
+            float highest = 0;
+            rig.Run(1, () => highest = MathF.Max(highest, rig.W.Pose.Position.Y));
+            return highest;
+        }
+        var expected = GetHighest(1 / 1920f, 1, 8);
+        foreach (var (substeps, iterations) in new[] { (4, 1), (8, 1), (8, 4) })
+        {
+            var highest = GetHighest(1 / 60f, substeps, iterations);
+            output.WriteLine($"{substeps} substeps, {iterations} iterations: {highest:0.000} m, {expected:0.000} m with tiny timesteps");
+            InRange(expected - 0.1f, expected + 0.1f, highest, $"highest point of the axle with {substeps} substeps and {iterations} iterations");
         }
     }
 

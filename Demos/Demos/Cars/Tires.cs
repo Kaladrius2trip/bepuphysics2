@@ -61,6 +61,8 @@ public struct TirePatchForces
 /// object form a patch. Every patch is one <see cref="TireContact"/> or <see cref="TireContactOneBody"/>, which replaces the regular contact constraint.</para>
 /// <para>Contact points of the regular collision detection get columns of their own, so objects that fit between the columns still can't enter the tire.
 /// This holds for things that are at least about 1 cm thick on a wheel of ordinary size; a needle can slip through under a heavy load.</para>
+/// <para>Next to edges and on curved surfaces, the tire is measured again in every substep. At 30 m/s, a wheel moves half a meter per timestep of 1/60 s:
+/// a single measurement would see it hit things with the rim that it really rolls over.</para>
 /// <para>The narrow phase callbacks must pass contacts to <see cref="TryReport{TManifold}"/> and must not create a constraint when it returns true.
 /// Unregister a wheel with <see cref="Remove"/> before removing its body.</para>
 /// </remarks>
@@ -75,6 +77,10 @@ public sealed unsafe class Tires : IDisposable
     /// Angle by which a surface may bend around the tread to either side of the deepest point of one patch.
     /// </summary>
     const float MaximumHollowAngle = 0.55f;
+    /// <summary>
+    /// How far the motion within a timestep may lead away from one face of an uneven surface before the tire is measured in every substep, relative to the thickness of the rubber above the rim.
+    /// </summary>
+    const float MeasuringTolerance = 0.1f;
     /// <summary>
     /// Sine of the angle between an edge and the motion of the turning tread, from which the force on the edge starts to depend on its direction and from which it does so completely. Something parallel to the tread can't turn the wheel.
     /// </summary>
@@ -97,6 +103,16 @@ public sealed unsafe class Tires : IDisposable
         public Offsets Normals;
         public Vector4 Depths;
         public bool WheelIsA;
+        /// <summary>
+        /// Where the wheel and the other object were when the contacts were found. Only known if the tire is measured in every substep.
+        /// </summary>
+        public Vector3 WheelCenter;
+        public RigidPose OtherPose;
+        /// <summary>
+        /// Part of the circumference to look at in the next substep: the middle direction and the angle to both sides of it. 0 if all of it must be measured.
+        /// </summary>
+        public Vector3 WindowDirection;
+        public float WindowAngle;
     }
 
     struct ReportComparer : IComparer<Report>
@@ -140,6 +156,10 @@ public sealed unsafe class Tires : IDisposable
         public readonly List<Patch> Patches = new();
         public readonly List<MeasuredPatch> Measured = new();
         public int ReportStart, ReportCount;
+        /// <summary>
+        /// Whether what the tire touches changes noticeably within a timestep, because it isn't just a plane.
+        /// </summary>
+        public bool MeasureSubsteps;
         public float[] CellPressures;
         //State after the last two timesteps, for drawing the tire between them.
         public float[] Compressions, PreviousCompressions;
@@ -218,6 +238,9 @@ public sealed unsafe class Tires : IDisposable
     IThreadDispatcher dispatcher;
     int nextJob;
     readonly Action<int> measureWorker;
+    //Substeps start on a single thread, while the pools of the dispatcher may be in use.
+    readonly Worker substepWorker = new();
+    readonly BufferPool substepPool = new();
 
     /// <summary>
     /// Whether to keep the state of every cell for <see cref="GetCellPressures"/> and <see cref="GetCellCompressions"/>.
@@ -230,12 +253,15 @@ public sealed unsafe class Tires : IDisposable
         measureWorker = MeasureWorker;
         simulation.Timestepper.BeforeCollisionDetection += Prepare;
         simulation.Timestepper.CollisionsDetected += Update;
+        simulation.Solver.SubstepStarted += MeasureSubstep;
     }
 
     public void Dispose()
     {
         simulation.Timestepper.BeforeCollisionDetection -= Prepare;
         simulation.Timestepper.CollisionsDetected -= Update;
+        simulation.Solver.SubstepStarted -= MeasureSubstep;
+        substepPool.Clear();
     }
 
     /// <summary>
@@ -582,6 +608,7 @@ public sealed unsafe class Tires : IDisposable
             if (!awake)
                 continue;
             tire.ReportCount = 0;
+            tire.MeasureSubsteps = false;
             tire.Measured.Clear();
             activeTires.Add(i);
         }
@@ -656,7 +683,10 @@ public sealed unsafe class Tires : IDisposable
             if (RecordPressures && !tire.WasAsleep)
                 Array.Clear(tire.CellPressures);
             for (int i = 0; i < tire.ReportCount; ++i)
-                Measure(tire, reports[tire.ReportStart + i], workers[workerIndex], pool);
+            {
+                var report = reports[tire.ReportStart + i];
+                Measure(tire, ref report, workers[workerIndex], pool, false);
+            }
             if (RecordPressures)
             {
                 //When the first sector suddenly lies somewhere else, nothing between the two states makes sense.
@@ -669,12 +699,65 @@ public sealed unsafe class Tires : IDisposable
         }
     }
 
-    void Measure(Tire tire, in Report report, Worker worker, BufferPool pool)
+    static RigidPose Predict(in BodyReference body, float dt)
     {
+        PoseIntegration.Integrate(body.Pose, body.Velocity, dt, out var pose);
+        return pose;
+    }
+
+    /// <summary>
+    /// Measures tires next to edges where they will be in this substep. Substeps integrate poses first, using the velocities that the previous one ended with.
+    /// </summary>
+    void MeasureSubstep(int substepIndex)
+    {
+        //The bodies haven't moved yet since the timestep's own measurement.
+        if (substepIndex == 0)
+            return;
+        var dt = SubstepDuration;
+        foreach (var index in activeTires)
+        {
+            var tire = tires[index];
+            if (tire == null || !tire.MeasureSubsteps)
+                continue;
+            tire.Measured.Clear();
+            var center = Predict(simulation.Bodies[tire.Wheel], dt).Position;
+            for (int i = 0; i < tire.ReportCount; ++i)
+            {
+                //The contacts of the regular collision detection stay where they are on the other object.
+                ref var stored = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(reports)[tire.ReportStart + i];
+                var report = stored;
+                var otherPose = report.Other.Mobility == CollidableMobility.Static ? report.OtherPose : Predict(simulation.Bodies[report.Other.BodyHandle], dt);
+                var turn = QuaternionEx.Concatenate(QuaternionEx.Conjugate(report.OtherPose.Orientation), otherPose.Orientation);
+                var oldOffsetB = report.OtherPose.Position - report.WheelCenter;
+                for (int j = 0; j < report.Count; ++j)
+                {
+                    var oldOffset = report.WheelIsA ? report.Contacts[j] : report.Contacts[j] + oldOffsetB;
+                    var fromOther = QuaternionEx.Transform(oldOffset - oldOffsetB, turn);
+                    var offset = fromOther + otherPose.Position - center;
+                    report.Contacts[j] = report.WheelIsA ? offset : fromOther;
+                    report.Normals[j] = QuaternionEx.Transform(report.Normals[j], turn);
+                    report.Depths[j] += Vector3.Dot(offset - oldOffset, report.Normals[j]);
+                }
+                Measure(tire, ref report, substepWorker, substepPool, true);
+                stored.WindowDirection = report.WindowDirection;
+                stored.WindowAngle = report.WindowAngle;
+            }
+            UpdateConstraintsInSubstep(tire);
+        }
+    }
+
+    /// <summary>
+    /// Finds what a tire touches.
+    /// </summary>
+    /// <param name="ahead">Whether to measure where the bodies will be after the next substep has integrated their poses, instead of where they are.</param>
+    void Measure(Tire tire, ref Report report, Worker worker, BufferPool pool, bool ahead)
+    {
+        var duration = ahead ? SubstepDuration : TimestepDuration;
         var description = tire.Description;
         var wheel = simulation.Bodies[tire.Wheel];
-        var center = wheel.Pose.Position;
-        QuaternionEx.TransformUnitY(wheel.Pose.Orientation, out var axis);
+        var wheelPose = ahead ? Predict(wheel, duration) : wheel.Pose;
+        var center = wheelPose.Position;
+        QuaternionEx.TransformUnitY(wheelPose.Orientation, out var axis);
         GetGridBasis(axis, out var gridX, out var gridY);
 
         RigidPose otherPose;
@@ -691,7 +774,7 @@ public sealed unsafe class Tires : IDisposable
         else
         {
             var other = simulation.Bodies[report.Other.BodyHandle];
-            otherPose = other.Pose;
+            otherPose = ahead ? Predict(other, duration) : other.Pose;
             shape = other.Collidable.Shape;
             relativeVelocity -= other.Velocity.Linear + Vector3.Cross(other.Velocity.Angular, center - otherPose.Position);
             if (other.Awake)
@@ -704,8 +787,8 @@ public sealed unsafe class Tires : IDisposable
         var shapes = simulation.Shapes[shape.Type];
         var shapeIndex = shape.Index;
 
-        //Look beyond the surface of the tire as far as the wheel could get in this timestep.
-        var reach = description.Radius * 0.02f + relativeVelocity.Length() * TimestepDuration;
+        //Look beyond the surface of the tire as far as the wheel could get until the next measurement.
+        var reach = description.Radius * 0.02f + relativeVelocity.Length() * duration;
         var halfWidth = description.Width * 0.5f;
         var lanes = description.Lanes;
         var rings = description.Rings;
@@ -720,6 +803,7 @@ public sealed unsafe class Tires : IDisposable
         var laneWidth = description.Width / lanes;
         var sectorAngle = MathF.Tau / description.Sectors;
 
+        var hitsSomething = false;
         bool Cast(Vector3 origin, Vector3 direction, float length, out Hit hit)
         {
             var ray = new RayData { Origin = center + origin, Direction = direction };
@@ -732,6 +816,7 @@ public sealed unsafe class Tires : IDisposable
             hit.Depth = length - handler.T;
             if (handler.T == float.MaxValue)
                 return false;
+            hitsSomething = true;
             var slope = Vector3.Dot(hit.Normal, direction);
             if (slope > 0)
             {
@@ -776,6 +861,11 @@ public sealed unsafe class Tires : IDisposable
         for (int i = 0; i < report.Count; ++i)
             touchesSide |= MathF.Abs(Vector3.Dot(report.Normals[i], axis)) > 0.3f;
         var windowCos = MathF.Min(0.7f, description.RimRadius / description.Radius - 0.02f);
+        var lookedAtDirection = report.WindowDirection;
+        var lookedAtCos = report.WindowAngle > 0 ? MathF.Cos(report.WindowAngle) : -2;
+        Vector3 hitDirections = default;
+        Span<bool> isHit = stackalloc bool[description.Sectors];
+        isHit.Clear();
 
         for (int sector = 0; sector < description.Sectors; ++sector)
         {
@@ -784,8 +874,9 @@ public sealed unsafe class Tires : IDisposable
             var sectorHits = hits.AsSpan(sector * stride, stride);
             sectorHits.Fill(new Hit { Depth = float.MinValue });
 
-            var isNear = false;
-            for (int i = 0; i < report.Count; ++i)
+            //In a substep, the wheel may have moved on to parts that the contacts don't tell about.
+            var isNear = ahead && Vector3.Dot(lookedAtDirection, radial) >= lookedAtCos;
+            for (int i = 0; i < report.Count && !ahead; ++i)
                 isNear |= contactDirections[i] == default || Vector3.Dot(contactDirections[i], radial) > windowCos;
             if (!isNear)
                 continue;
@@ -797,6 +888,7 @@ public sealed unsafe class Tires : IDisposable
             if (Vector3.Max(sectorMinimum, otherMinimum) != Vector3.Min(Vector3.Max(sectorMinimum, otherMinimum), Vector3.Min(sectorMaximum, otherMaximum)))
                 continue;
 
+            hitsSomething = false;
             for (int lane = 0; lane < lanes; ++lane)
             {
                 var offset = (lane + 0.5f) * laneWidth - halfWidth;
@@ -819,6 +911,10 @@ public sealed unsafe class Tires : IDisposable
                 if (Cast(origin, axis, faceDepth, out hit))
                     sectorHits[lanes + rings + ring] = hit;
             }
+
+            isHit[sector] = hitsSomething;
+            if (hitsSomething)
+                hitDirections += radial;
 
             //Something between the columns of both sidewalls is stuck into the tread. The sidewalls must not pinch it.
             for (int ring = 0; ring < rings; ++ring)
@@ -887,6 +983,23 @@ public sealed unsafe class Tires : IDisposable
                         description.SidewallStiffness, radius < description.RimRadius ? 0 : halfWidth * 0.6f, sector * stride + lanes + direction * rings + ring);
                 }
             }
+        }
+
+        report.WindowAngle = 0;
+        if (ahead && hitDirections.LengthSquared() > 1)
+        {
+            //Whatever touches the wheel in the next substep is within reach now. It can only turn about the axle as far as the wheel moves.
+            report.WindowDirection = Vector3.Normalize(hitDirections);
+            var smallestCos = 1f;
+            for (int sector = 0; sector < description.Sectors; ++sector)
+            {
+                var (sin, cos) = MathF.SinCos((sector + 0.5f) * sectorAngle);
+                if (isHit[sector])
+                    smallestCos = MathF.Min(smallestCos, Vector3.Dot(report.WindowDirection, gridX * cos + gridY * sin));
+            }
+            report.WindowAngle = MathF.Acos(MathF.Max(-1, smallestCos)) + 2 * sectorAngle + MathF.Asin(MathF.Min(1, reach / description.RimRadius));
+            if (report.WindowAngle >= MathF.PI)
+                report.WindowAngle = 0;
         }
 
         //Something small may have slipped between the columns. The regular contacts know about it, so give them columns too, unless their neighbors already carry the load.
@@ -1008,7 +1121,7 @@ public sealed unsafe class Tires : IDisposable
             AddTreadColumn(followed, followedRadial, followedAlong, followedArea);
 
         if (cells.Count > 0)
-            CreatePatches(tire, report, new Target { Shapes = shapes, ShapeIndex = shapeIndex, Pose = otherPose, WheelCenter = center, Pool = pool }, relativeVelocity, stride, lanes, axis, otherPose.Position - center, otherPose.Orientation, cells);
+            CreatePatches(tire, report, new Target { Shapes = shapes, ShapeIndex = shapeIndex, Pose = otherPose, WheelCenter = center, Pool = pool }, relativeVelocity, stride, lanes, axis, otherPose.Position - center, otherPose.Orientation, cells, ahead);
     }
 
     static float SmoothStep(float x)
@@ -1188,11 +1301,15 @@ public sealed unsafe class Tires : IDisposable
         }
     }
 
-    void CreatePatches(Tire tire, in Report report, in Target target, Vector3 relativeVelocity, int stride, int lanes, Vector3 axis, Vector3 offsetB, Quaternion orientationB, List<Cell> cells)
+    void CreatePatches(Tire tire, in Report report, in Target target, Vector3 relativeVelocity, int stride, int lanes, Vector3 axis, Vector3 offsetB, Quaternion orientationB, List<Cell> cells, bool ahead)
     {
         ref var description = ref tire.Description;
         var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cells);
-        if (RecordPressures)
+        //A force along the normal of one face is wrong as soon as the wheel has moved on to another. That matters if the difference isn't small compared to the thickness of the rubber.
+        var turned = MeasuringTolerance * (description.Radius - description.RimRadius) / MathF.Max(1e-6f, relativeVelocity.Length() * TimestepDuration);
+        foreach (ref readonly var cell in span)
+            tire.MeasureSubsteps |= Vector3.Cross(cell.Normal, span[0].Normal).LengthSquared() > turned * turned || (turned < 1 && Vector3.Dot(cell.Normal, span[0].Normal) < 0);
+        if (RecordPressures && !ahead)
         {
             foreach (ref var cell in span)
             {
@@ -1230,7 +1347,7 @@ public sealed unsafe class Tires : IDisposable
                         cell.Group = group;
                 }
             }
-            CreatePatch(tire, report, target, relativeVelocity, axis, offsetB, orientationB, span, group, isTread, seedNormal);
+            CreatePatch(tire, report, target, relativeVelocity, axis, offsetB, orientationB, span, group, isTread, seedNormal, ahead);
         }
     }
 
@@ -1412,7 +1529,7 @@ public sealed unsafe class Tires : IDisposable
         public required BufferPool Pool { get; init; }
     }
 
-    void CreatePatch(Tire tire, in Report report, in Target target, Vector3 relativeVelocity, Vector3 axis, Vector3 offsetB, Quaternion orientationB, ReadOnlySpan<Cell> cells, int group, bool isTread, Vector3 normal)
+    void CreatePatch(Tire tire, in Report report, in Target target, Vector3 relativeVelocity, Vector3 axis, Vector3 offsetB, Quaternion orientationB, ReadOnlySpan<Cell> cells, int group, bool isTread, Vector3 normal, bool ahead)
     {
         ref var description = ref tire.Description;
         var rimDepth = description.Radius - description.RimRadius;
@@ -1472,10 +1589,7 @@ public sealed unsafe class Tires : IDisposable
             if (TryGetEdge(cells, center, normal, range, out var edge, out var clarity) || TryFindEdge(target, center, normal, axis, Vector3.Cross(axis, outward), description, out edge, out clarity, out other))
             {
                 //The faces of an edge may belong to different patches, and only together they have no torque. Remove it from each of them, but keep the force perpendicular to the edge, because nothing can push along an edge.
-                //The edge moves on during the timestep. Use the direction halfway, but not beyond the point where the axle is closest.
-                var motion = relativeVelocity - axis * Vector3.Dot(relativeVelocity, axis);
-                var time = MathF.Min(TimestepDuration, MathF.Max(0, radius * Vector3.Dot(motion, outward) / MathF.Max(1e-12f, motion.LengthSquared())));
-                var turning = Vector3.Cross(axis, Vector3.Normalize(outward * radius - motion * (time * 0.5f)));
+                var turning = Vector3.Cross(axis, outward);
                 turning -= edge * Vector3.Dot(turning, edge);
                 var sine = turning.Length();
                 var share = clarity * SmoothStep((sine - SmallestEdgeSine) / (LargestEdgeSine - SmallestEdgeSine));
@@ -1491,7 +1605,7 @@ public sealed unsafe class Tires : IDisposable
             }
             //Nothing rolls past a plane.
             if (!isFlat || edge != default)
-                passing = Outline.Create(cells, group, axis, outward, center, faceNormal, edge, range, other).GetPassingSpeed(normal, relativeVelocity, TimestepDuration);
+                passing = Outline.Create(cells, group, axis, outward, center, faceNormal, edge, range, other).GetPassingSpeed(normal, relativeVelocity, tire.MeasureSubsteps ? SubstepDuration : TimestepDuration);
         }
 
         TirePatch patch = default;
@@ -1527,14 +1641,14 @@ public sealed unsafe class Tires : IDisposable
         EvaluateForce(cells, group, normal, start, out var force0, out var stiffness0);
         EvaluateForce(cells, group, normal, start + 0.12f * rimDepth, out var force1, out var stiffness1);
         EvaluateForce(cells, group, normal, start + 0.4f * rimDepth, out var force2, out var stiffness2);
-        patch.Stiffnesses = new Vector4(stiffness0, stiffness1, stiffness2, 0);
-        patch.Forces = new Vector4(force0, force1, force2, 0) - patch.Stiffnesses * new Vector4(start, start + 0.12f * rimDepth, start + 0.4f * rimDepth, 0);
-        //The last line is the rim. It is hard, so its stiffness doesn't depend on the size of what hits it. It continues from the force of the rubber at that point.
-        //Something may show up far inside of the rim, for example after teleporting. Don't let the hard spring shoot it out.
-        rim = MathF.Max(rim, -0.2f * rimDepth);
-        EvaluateForce(cells, group, normal, rim, out var forceAtRim, out var stiffnessAtRim);
-        patch.Stiffnesses.W = stiffnessAtRim + description.RimStiffness;
-        patch.Forces.W = forceAtRim - patch.Stiffnesses.W * rim;
+        patch.Stiffnesses = new Vector3(stiffness0, stiffness1, stiffness2);
+        patch.Forces = new Vector3(force0, force1, force2) - patch.Stiffnesses * new Vector3(start, start + 0.12f * rimDepth, start + 0.4f * rimDepth);
+        //The rim is hard, so its stiffness hardly depends on the size of what hits it.
+        //Something may show up far inside of the rim, for example after teleporting. Don't shoot it out.
+        patch.RimCompression = MathF.Max(rim, -0.2f * rimDepth);
+        EvaluateForce(cells, group, normal, patch.RimCompression, out _, out var stiffnessAtRim);
+        patch.RimStiffness = stiffnessAtRim + description.RimStiffness;
+        patch.MeasuredAhead = ahead ? 1 : 0;
 
         patch.DampingTime = description.DampingTime;
         patch.PassingSpeed = passing;
@@ -1556,6 +1670,120 @@ public sealed unsafe class Tires : IDisposable
         tire.Measured.Add(new MeasuredPatch { Other = report.Other, OffsetB = offsetB, Patch = patch, SurfaceNormal = direction / direction.Length(), Anchor = anchor });
     }
 
+    /// <summary>
+    /// Finds the new measurement that continues a patch: the one with the most similar direction. Returns -1 if there is none.
+    /// </summary>
+    static int FindContinuation(in Patch state, ReadOnlySpan<MeasuredPatch> measured, float minimumDot)
+    {
+        var best = -1;
+        for (int i = 0; i < measured.Length; ++i)
+        {
+            var dot = Vector3.Dot(measured[i].Patch.Normal, state.Normal);
+            if (!measured[i].Used && measured[i].Other.Packed == state.Other.Packed && dot > minimumDot)
+            {
+                best = i;
+                minimumDot = dot;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Continues a patch with a new measurement. The rubber stays bent the way it was.
+    /// </summary>
+    static void Continue(ref Patch state, in TirePatch old, ref MeasuredPatch target)
+    {
+        target.Used = true;
+        state.Normal = target.Patch.Normal;
+        state.SurfaceNormal = target.SurfaceNormal;
+        state.Anchor = target.Anchor;
+        var deflection = old.Longitudinal * old.Deflection.X + Vector3.Cross(old.Normal, old.Longitudinal) * old.Deflection.Y;
+        target.Patch.Deflection = new Vector3(
+            Vector3.Dot(deflection, target.Patch.Longitudinal),
+            Vector3.Dot(deflection, Vector3.Cross(target.Patch.Normal, target.Patch.Longitudinal)), old.Deflection.Z);
+    }
+
+    void ApplyInSubstep(in Patch state, in TirePatch patch, Vector3 offsetB)
+    {
+        if (state.Other.Mobility == CollidableMobility.Static)
+            simulation.Solver.ApplyDescriptionWithoutWaking(state.Constraint, new TireContactOneBody { Patch = patch });
+        else
+            simulation.Solver.ApplyDescriptionWithoutWaking(state.Constraint, new TireContact { OffsetB = offsetB, Patch = patch });
+    }
+
+    void ClearImpulses(in Patch state)
+    {
+        var reference = simulation.Solver.GetConstraintReference(state.Constraint);
+        BundleIndexing.GetBundleIndices(reference.IndexInTypeBatch, out var bundleIndex, out var innerIndex);
+        ref var bundle = ref Unsafe.Add(ref Unsafe.AsRef<TireContactAccumulatedImpulses>(reference.TypeBatch.AccumulatedImpulses.Memory), bundleIndex);
+        ref var lanes = ref Unsafe.As<TireContactAccumulatedImpulses, Vector<float>>(ref GatherScatter.GetOffsetInstance(ref bundle, innerIndex));
+        for (int i = 0; i < Unsafe.SizeOf<TireContactAccumulatedImpulses>() / Unsafe.SizeOf<Vector<float>>(); ++i)
+            GatherScatter.GetFirst(ref Unsafe.Add(ref lanes, i)) = 0;
+    }
+
+    /// <summary>
+    /// Creates a patch without any force. Another surface may show up during the timestep, but constraints can't be added while the solver runs.
+    /// </summary>
+    void AddSpare(Tire tire, in Report report)
+    {
+        QuaternionEx.TransformUnitY(simulation.Bodies[tire.Wheel].Pose.Orientation, out var axis);
+        GetGridBasis(axis, out var longitudinal, out var normal);
+        var patch = new TirePatch
+        {
+            Normal = normal, Axis = axis, Longitudinal = longitudinal,
+            RelaxationLength = 1, TwistRadius = 1, SlidingSpeed = 1, LongitudinalStiffness = 1, LateralStiffness = 1
+        };
+        var constraint = report.Other.Mobility == CollidableMobility.Static ?
+            simulation.Solver.Add(tire.Wheel, new TireContactOneBody { Patch = patch }) :
+            simulation.Solver.Add(tire.Wheel, report.Other.BodyHandle, new TireContact { OffsetB = report.OtherPose.Position - report.WheelCenter, Patch = patch });
+        tire.Patches.Add(new Patch { Constraint = constraint, Other = report.Other });
+    }
+
+    /// <summary>
+    /// Gives the existing constraints to what was measured in a substep. What is left over exerts no force.
+    /// </summary>
+    void UpdateConstraintsInSubstep(Tire tire)
+    {
+        var measured = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Measured);
+        var patches = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Patches);
+        Span<bool> isContinued = stackalloc bool[patches.Length];
+        for (int i = 0; i < patches.Length; ++i)
+        {
+            ref var state = ref patches[i];
+            var best = FindContinuation(state, measured, 0.7f);
+            isContinued[i] = best >= 0;
+            if (best < 0)
+                continue;
+            ReadPatch(state, out var old);
+            Continue(ref state, old, ref measured[best]);
+            ApplyInSubstep(state, measured[best].Patch, measured[best].OffsetB);
+        }
+        for (int i = 0; i < patches.Length; ++i)
+        {
+            if (isContinued[i])
+                continue;
+            ref var state = ref patches[i];
+            ClearImpulses(state);
+            var next = FindContinuation(state, measured, float.MinValue);
+            if (next >= 0)
+            {
+                ref var target = ref measured[next];
+                target.Used = true;
+                state = new Patch { Constraint = state.Constraint, Other = state.Other, Normal = target.Patch.Normal, SurfaceNormal = target.SurfaceNormal, Anchor = target.Anchor };
+                ApplyInSubstep(state, target.Patch, target.OffsetB);
+            }
+            else if (state.Normal != default)
+            {
+                ReadPatch(state, out var old);
+                old.Forces = old.Stiffnesses = old.Deflection = default;
+                old.RimStiffness = 0;
+                state = new Patch { Constraint = state.Constraint, Other = state.Other };
+                //Without a force, it doesn't matter where the patch is.
+                ApplyInSubstep(state, old, default);
+            }
+        }
+    }
+
     void UpdateConstraints(Tire tire)
     {
         var measured = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(tire.Measured);
@@ -1565,18 +1793,7 @@ public sealed unsafe class Tires : IDisposable
         for (int i = tire.WasAsleep ? -1 : tire.Patches.Count - 1; i >= 0; --i)
         {
             var state = tire.Patches[i];
-            ReadPatch(state, out var old);
-            var best = -1;
-            var bestDot = 0.7f;
-            for (int j = 0; j < measured.Length; ++j)
-            {
-                var dot = Vector3.Dot(measured[j].Patch.Normal, old.Normal);
-                if (!measured[j].Used && measured[j].Other.Packed == state.Other.Packed && dot > bestDot)
-                {
-                    best = j;
-                    bestDot = dot;
-                }
-            }
+            var best = FindContinuation(state, measured, 0.7f);
             if (best < 0)
             {
                 solver.Remove(state.Constraint);
@@ -1584,15 +1801,9 @@ public sealed unsafe class Tires : IDisposable
                 continue;
             }
             ref var target = ref measured[best];
-            target.Used = true;
-            state.Normal = target.Patch.Normal;
-            state.SurfaceNormal = target.SurfaceNormal;
-            state.Anchor = target.Anchor;
+            ReadPatch(state, out var old);
+            Continue(ref state, old, ref target);
             tire.Patches[i] = state;
-            var deflection = old.Longitudinal * old.Deflection.X + Vector3.Cross(old.Normal, old.Longitudinal) * old.Deflection.Y;
-            target.Patch.Deflection = new Vector3(
-                Vector3.Dot(deflection, target.Patch.Longitudinal),
-                Vector3.Dot(deflection, Vector3.Cross(target.Patch.Normal, target.Patch.Longitudinal)), old.Deflection.Z);
             if (target.Other.Mobility == CollidableMobility.Static)
                 solver.ApplyDescription(state.Constraint, new TireContactOneBody { Patch = target.Patch });
             else
@@ -1606,6 +1817,22 @@ public sealed unsafe class Tires : IDisposable
                 solver.Add(tire.Wheel, new TireContactOneBody { Patch = target.Patch }) :
                 solver.Add(tire.Wheel, target.Other.BodyHandle, new TireContact { OffsetB = target.OffsetB, Patch = target.Patch });
             tire.Patches.Add(new Patch { Constraint = constraint, Other = target.Other, Normal = target.Patch.Normal, SurfaceNormal = target.SurfaceNormal, Anchor = target.Anchor });
+        }
+        if (!tire.MeasureSubsteps || solver.SubstepCount == 1)
+            return;
+        for (int i = 0; i < tire.ReportCount; ++i)
+        {
+            ref var report = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(reports)[tire.ReportStart + i];
+            report.WheelCenter = simulation.Bodies[tire.Wheel].Pose.Position;
+            report.OtherPose = report.Other.Mobility == CollidableMobility.Static ? simulation.Statics[report.Other.StaticHandle].Pose : simulation.Bodies[report.Other.BodyHandle].Pose;
+            var count = 0;
+            foreach (var patch in tire.Patches)
+            {
+                if (patch.Other.Packed == report.Other.Packed)
+                    ++count;
+            }
+            for (; count < MaximumPatchesPerPair; ++count)
+                AddSpare(tire, report);
         }
     }
 }
