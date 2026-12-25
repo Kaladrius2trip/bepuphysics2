@@ -107,6 +107,7 @@ public sealed unsafe class Tires : IDisposable
         public int Tire;
         public CollidableReference Other;
         public float Friction;
+        public float RollingResistance;
         public int Count;
         //Relative to collidable A of the pair, which can be either of the two.
         public Offsets Contacts;
@@ -536,9 +537,10 @@ public sealed unsafe class Tires : IDisposable
     /// <param name="pair">Pair given to the callback.</param>
     /// <param name="manifold">Manifold given to the callback.</param>
     /// <param name="surfaceFriction">Multiplier for the friction of the tire: 1 for dry asphalt, less for slippery surfaces.</param>
+    /// <param name="surfaceRollingResistance">Rolling resistance of a surface that gives way, such as sand, relative to the load. The higher one of the tire and the surface counts.</param>
     /// <returns>True if a tire takes care of the pair, so that no contact constraint must be created.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryReport<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, float surfaceFriction) where TManifold : unmanaged, IContactManifold<TManifold>
+    public bool TryReport<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, float surfaceFriction, float surfaceRollingResistance = 0) where TManifold : unmanaged, IContactManifold<TManifold>
     {
         var tireA = GetTireIndex(pair.A);
         var tireB = GetTireIndex(pair.B);
@@ -553,6 +555,7 @@ public sealed unsafe class Tires : IDisposable
         report.Other = wheelIsA ? pair.B : pair.A;
         report.WheelIsA = wheelIsA;
         report.Friction = surfaceFriction;
+        report.RollingResistance = surfaceRollingResistance;
         report.Count = Math.Min(4, manifold.Count);
         for (int i = 0; i < report.Count; ++i)
         {
@@ -1723,7 +1726,7 @@ public sealed unsafe class Tires : IDisposable
         //The variance of a parabolic pressure distribution is a fifth of its squared half length.
         patch.HalfLength = MathF.Min(description.Radius * 0.5f, MathF.Sqrt(5 * varianceX));
         patch.TwistRadius = MathF.Sqrt(varianceX + varianceY) + 0.01f * description.Radius;
-        patch.RollingResistance = description.RollingResistance * description.Radius;
+        patch.RollingResistance = MathF.Max(description.RollingResistance, report.RollingResistance) * description.Radius;
         var friction = report.Friction * (1 + description.LoadSensitivity);
         patch.LongitudinalFriction = description.LongitudinalFriction * friction;
         patch.LateralFriction = description.LateralFriction * friction;
