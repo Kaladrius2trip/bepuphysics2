@@ -157,8 +157,10 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             Vector3Wide.Subtract(aToPointOnHullFace, localOffset1, out var contact1ToHullFace);
             Vector3Wide.Dot(contact0ToHullFace, faceNormalBundle, out var depthNumerator0);
             Vector3Wide.Dot(contact1ToHullFace, faceNormalBundle, out var depthNumerator1);
-            var unexpandedDepth0 = depthNumerator0 * inverseDepthDenominator;
-            var unexpandedDepth1 = depthNumerator1 * inverseDepthDenominator;
+            //No point of the capsule can be deeper along the normal than the refined depth. Without the limit, contacts next to a face that is steep to the normal would be projected far beyond the hull.
+            var maximumUnexpandedDepth = depth - a.Radius;
+            var unexpandedDepth0 = Vector.Min(depthNumerator0 * inverseDepthDenominator, maximumUnexpandedDepth);
+            var unexpandedDepth1 = Vector.Min(depthNumerator1 * inverseDepthDenominator, maximumUnexpandedDepth);
             manifold.Depth0 = a.Radius + unexpandedDepth0;
             manifold.Depth1 = a.Radius + unexpandedDepth1;
             manifold.FeatureId0 = Vector<int>.Zero;

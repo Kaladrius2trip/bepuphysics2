@@ -208,6 +208,56 @@ public static class HullContactTests
         pool.Clear();
     }
 
+    /// <summary>
+    /// The faces of a thin plate are almost perpendicular to the contact normal if a round shape stands next to its edge. Contacts must not be deeper than the shapes overlap.
+    /// </summary>
+    [Theory]
+    [InlineData("Cylinder")]
+    [InlineData("Capsule")]
+    public static void ContactsAreNotDeeperThanTheOverlap(string other)
+    {
+        const float radius = 0.5f, halfLength = 0.5f;
+        var pool = new BufferPool();
+        var shapes = new Shapes(pool, 16);
+        var registry = DefaultTypes.CreateDefaultCollisionTaskRegistry();
+        var random = new Random(5);
+        var hulls = new List<TypedIndex>();
+        while (hulls.Count < 50)
+        {
+            var points = new Vector3[random.Next(6, 30)];
+            for (int i = 0; i < points.Length; ++i)
+                points[i] = new Vector3(Range(random, -1, 1), Range(random, -0.001f, 0.001f), Range(random, -1, 1));
+            if (ConvexHullHelper.CreateShape(points, pool, out _, out var hull))
+                hulls.Add(shapes.Add(hull));
+        }
+        var otherIndex = other == "Cylinder" ? shapes.Add(new Cylinder(radius, halfLength * 2)) : shapes.Add(new Capsule(radius, halfLength * 2));
+        const int count = 50000;
+        var pairs = new (int Hull, Vector3 HullToOther, Quaternion HullOrientation)[count];
+        var callbacks = new DeepestContactCallbacks { Deepest = new (float, Vector3, Vector3)[count] };
+        var batcher = new CollisionBatcher<DeepestContactCallbacks>(pool, shapes, registry, Dt, callbacks);
+        for (int i = 0; i < count; ++i)
+        {
+            pairs[i] = (random.Next(hulls.Count), new Vector3(Range(random, -1, 1), Range(random, -0.35f, 0.35f), Range(random, -1, 1)), Quaternion.CreateFromAxisAngle(Vector3.UnitY, Range(random, 0, MathF.Tau)));
+            batcher.Add(hulls[pairs[i].Hull], otherIndex, pairs[i].HullToOther, pairs[i].HullOrientation, Quaternion.Identity, 0.01f, new PairContinuation(i));
+        }
+        batcher.Flush();
+        int tooDeep = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            var (depth, normal, _) = callbacks.Deepest[i];
+            if (depth == float.MinValue)
+                continue;
+            var otherExtent = halfLength * MathF.Abs(normal.Y) + radius * (other == "Cylinder" ? MathF.Sqrt(MathF.Max(0, 1 - normal.Y * normal.Y)) : 1);
+            ref var hull = ref shapes.GetShape<ConvexHull>(hulls[pairs[i].Hull].Index);
+            var overlap = otherExtent + Vector3.Dot(pairs[i].HullToOther, normal) + FindExtent(hull, pairs[i].HullOrientation, -normal);
+            if (!(depth <= overlap + 1e-3f))
+                ++tooDeep;
+        }
+        Assert.True(tooDeep == 0, $"{tooDeep} of {count} pairs have contacts that are deeper than the overlap.");
+        shapes.Dispose();
+        pool.Clear();
+    }
+
     [Fact]
     public static void OverlappingHullsSeparate()
     {

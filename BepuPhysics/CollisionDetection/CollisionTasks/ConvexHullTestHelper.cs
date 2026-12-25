@@ -115,6 +115,10 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             manifold.Depth0 = Vector.ConditionalSelect(missing, depth, manifold.Depth0);
             manifold.FeatureId0 = Vector.ConditionalSelect(missing, Vector<int>.Zero, manifold.FeatureId0);
             manifold.Contact0Exists = Vector.BitwiseOr(manifold.Contact0Exists, missing);
+            //Any other contact in these lanes is too far away to matter.
+            manifold.Contact1Exists = Vector.AndNot(manifold.Contact1Exists, missing);
+            manifold.Contact2Exists = Vector.AndNot(manifold.Contact2Exists, missing);
+            manifold.Contact3Exists = Vector.AndNot(manifold.Contact3Exists, missing);
         }
     }
 }
