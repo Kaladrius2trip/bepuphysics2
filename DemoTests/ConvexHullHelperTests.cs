@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Collidables;
@@ -60,6 +61,42 @@ public class ConvexHullHelperTests
             };
         ConvexHullHelper.ComputeHull(points, pool, out var hull);
         Assert.True(hull.FaceStartIndices.Length >= 4);
+        hull.Dispose(pool);
+        pool.Clear();
+    }
+
+    /// <summary>
+    /// Faces are merged while these hulls are built. An enlarged face used to stay next to the smaller ones that it covers, and edges that lost a face were not tested again.
+    /// Every edge must end up between two faces.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 208)]
+    [InlineData(false, 10669)]
+    [InlineData(false, 10717)]
+    [InlineData(true, 104)]
+    [InlineData(true, 10046)]
+    [InlineData(true, 10917)]
+    public static void HullsWithMergedFacesAreClosed(bool isThin, int seed)
+    {
+        var pool = new BufferPool();
+        var random = new Random(seed);
+        var points = new Vector3[random.Next(6, 13)];
+        for (int i = 0; i < points.Length; ++i)
+            points[i] = isThin ? new Vector3(Range(random, -1, 1), Range(random, -1e-3f, 1e-3f), Range(random, -1, 1)) :
+                new Vector3(i % 2 == 0 ? -1 : 1, Range(random, -1, 1), Range(random, -1, 1)) + RandomVector(random, 1e-4f);
+        ConvexHullHelper.ComputeHull(points, pool, out var hull);
+        var faceCounts = new Dictionary<(int, int), int>();
+        for (int i = 0; i < hull.FaceStartIndices.Length; ++i)
+        {
+            hull.GetFace(i, out var face);
+            for (int j = 0; j < face.VertexCount; ++j)
+            {
+                int a = face[j], b = face[(j + 1) % face.VertexCount];
+                var edge = (Math.Min(a, b), Math.Max(a, b));
+                faceCounts[edge] = faceCounts.GetValueOrDefault(edge) + 1;
+            }
+        }
+        Assert.All(faceCounts, edge => Assert.Equal(2, edge.Value));
         hull.Dispose(pool);
         pool.Clear();
     }

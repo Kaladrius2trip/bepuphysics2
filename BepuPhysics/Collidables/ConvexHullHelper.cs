@@ -487,11 +487,15 @@ namespace BepuPhysics.Collidables
             face.VertexIndices.AddRangeUnsafely(vertexIndices);
         }
 
+        /// <summary>
+        /// Counts the face for its edges, and submits those that have no other face.
+        /// </summary>
+        /// <param name="isKnown">Whether the face has been there before. Then only edges that have not been seen before are submitted: testing the same ones again would give the same face again, forever.</param>
         static void AddFaceEdgesToTestList(BufferPool pool,
             ref QuickList<int> reducedFaceIndices,
             ref QuickList<EdgeToTest> edgesToTest,
             ref QuickDictionary<EdgeEndpoints, int, EdgeEndpoints> edgeFaceCounts,
-            Vector3 faceNormal, int newFaceIndex)
+            Vector3 faceNormal, bool isKnown)
         {
             var previousIndex = reducedFaceIndices[reducedFaceIndices.Count - 1];
             for (int i = 0; i < reducedFaceIndices.Count; ++i)
@@ -500,20 +504,43 @@ namespace BepuPhysics.Collidables
                 endpoints.A = previousIndex;
                 endpoints.B = reducedFaceIndices[i];
                 previousIndex = endpoints.B;
+                bool isSubmitted;
                 if (!edgeFaceCounts.FindOrAllocateSlot(ref endpoints, pool, out var slotIndex))
+                {
+                    edgeFaceCounts.Values[slotIndex] = 1;
+                    isSubmitted = false;
+                }
+                else
+                {
+                    //If another face has this edge, it's already been submitted. But the faces that had it can be gone, or have other edges now.
+                    isSubmitted = ++edgeFaceCounts.Values[slotIndex] > 1 || isKnown;
+                }
+                if (!isSubmitted)
                 {
                     EdgeToTest nextEdgeToTest;
                     nextEdgeToTest.Endpoints = endpoints;
                     nextEdgeToTest.FaceNormal = faceNormal;
                     edgesToTest.Allocate(pool) = nextEdgeToTest;
-                    edgeFaceCounts.Values[slotIndex] = 1;
-                }
-                else
-                {
-                    //No need to test this edge; it's already been submitted by a different face.
-                    edgeFaceCounts.Values[slotIndex]++;
                 }
             }
+        }
+
+        static bool ContainsAll(ref QuickList<int> faceIndices, ref QuickList<int> indices)
+        {
+            for (int i = 0; i < indices.Count; ++i)
+            {
+                if (!faceIndices.Contains(indices[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Checks whether an outline is a part of a face. The normals of slivers are imprecise, so they can be not quite coplanar.
+        /// </summary>
+        static bool IsPartOf(ref QuickList<int> indices, Vector3 normal, ref EarlyFace face)
+        {
+            return Vector3.Dot(face.Normal, normal) > 0.99f && face.VertexIndices.Count >= indices.Count && ContainsAll(ref face.VertexIndices, ref indices);
         }
 
         /// <summary>
@@ -525,19 +552,11 @@ namespace BepuPhysics.Collidables
             for (int i = 0; i < faces.Count; ++i)
             {
                 ref var face = ref faces[i];
-                var dot = Vector3.Dot(face.Normal, newFaceNormal);
-                if (coplanarFace == -1 && dot > normalCoplanarityEpsilon)
+                if (coplanarFace == -1 && Vector3.Dot(face.Normal, newFaceNormal) > normalCoplanarityEpsilon)
                     coplanarFace = i;
-                //The normals of slivers are imprecise, so the same face can be found again with a normal that isn't quite coplanar.
-                //Adding it a second time would make its edges look finished, and the hull would stay open.
-                if (dot > 0.99f && face.VertexIndices.Count >= newFaceIndices.Count)
-                {
-                    var containsAll = true;
-                    for (int j = 0; j < newFaceIndices.Count && containsAll; ++j)
-                        containsAll = face.VertexIndices.Contains(newFaceIndices[j]);
-                    if (containsAll)
-                        return i;
-                }
+                //Adding the same face a second time would make its edges look finished, and the hull would stay open.
+                if (IsPartOf(ref newFaceIndices, newFaceNormal, ref face))
+                    return i;
             }
             return coplanarFace;
         }
@@ -904,22 +923,40 @@ namespace BepuPhysics.Collidables
                     step.RecordOverwrittenFace(face.VertexIndices);
 #endif
                     RemoveFaceFromEdgeCounts(ref face.VertexIndices, ref edgeFaceCounts);
+                    var previousIndices = new QuickList<int>(face.VertexIndices.Count, pool);
+                    previousIndices.AddRangeUnsafely(face.VertexIndices);
                     face.VertexIndices.Count = 0;
                     facePoints.Count = 0;
                     face.VertexIndices.EnsureCapacity(rawFaceVertexIndices.Count, pool);
                     ReduceFace(ref rawFaceVertexIndices, faceNormal, points, planeSlabEpsilonNarrow, ref facePoints, ref allowVertices, ref face.VertexIndices, ref reducedIndicesSet);
+                    var isKnown = previousIndices.Count == face.VertexIndices.Count && ContainsAll(ref previousIndices, ref face.VertexIndices);
+                    previousIndices.Dispose(pool);
+                    if (!isKnown)
+                    {
+                        // The merged face can cover others now. They would overlap with it.
+                        for (int i = faces.Count - 1; i >= 0; --i)
+                        {
+                            ref var other = ref faces[i];
+                            if (i == mergeTarget || !IsPartOf(ref other.VertexIndices, other.Normal, ref faces[mergeTarget]))
+                                continue;
+                            RemoveFaceFromEdgeCounts(ref other.VertexIndices, ref edgeFaceCounts);
+                            other.VertexIndices.Dispose(pool);
+                            faces.RemoveAt(i);
+                            if (i < mergeTarget)
+                                --mergeTarget;
+                        }
+                    }
                     // The merged face can have edges that neither of its parts had. If they aren't tested, nothing may ever look beyond them, and the hull stays open.
-                    // Edges that have been submitted before are not submitted again.
-                    AddFaceEdgesToTestList(pool, ref face.VertexIndices, ref edgesToTest, ref edgeFaceCounts, face.Normal, mergeTarget);
+                    ref var mergedFace = ref faces[mergeTarget];
+                    AddFaceEdgesToTestList(pool, ref mergedFace.VertexIndices, ref edgesToTest, ref edgeFaceCounts, mergedFace.Normal, isKnown);
 #if DEBUG_STEPS
-                    step.UpdateForFaceMerge(rawFaceVertexIndices, face.VertexIndices, allowVertices, mergeTarget);
+                    step.UpdateForFaceMerge(rawFaceVertexIndices, mergedFace.VertexIndices, allowVertices, mergeTarget);
 #endif
                 }
                 else
                 {
-                    var faceCountPriorToAdd = faces.Count;
                     AddFace(ref faces, pool, faceNormal, reducedFaceIndices);
-                    AddFaceEdgesToTestList(pool, ref reducedFaceIndices, ref edgesToTest, ref edgeFaceCounts, faceNormal, faceCountPriorToAdd);
+                    AddFaceEdgesToTestList(pool, ref reducedFaceIndices, ref edgesToTest, ref edgeFaceCounts, faceNormal, false);
                 }
                 // Check all faces for use of disallowed vertices.
                 var deletedFaceCount = 0;
