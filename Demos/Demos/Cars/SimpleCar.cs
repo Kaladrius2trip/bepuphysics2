@@ -85,6 +85,8 @@ public struct SimpleCar
         Vector3 suspensionDirection, float suspensionLength, in SpringSettings suspensionSettings, Quaternion localWheelOrientation)
     {
         SimpleCar car;
+        //The reference to the properties of the body must stay valid while the wheels are added.
+        properties.EnsureBodyCapacity(simulation.Bodies.HandlePool.HighestPossiblyClaimedId + 1 + 5);
         car.Body = simulation.Bodies.Add(BodyDescription.CreateDynamic(pose, bodyInertia, new(bodyShape, 0.5f), 0.01f));
         ref var bodyProperties = ref properties.Allocate(car.Body);
         bodyProperties = new CarBodyProperties { Friction = bodyFriction, Filter = new SubgroupCollisionFilter(car.Body.Value, 0) };

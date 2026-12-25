@@ -520,6 +520,8 @@ public class RagdollDemo : Demo
         var abdomenLocalIndex = 1;
         var chestLocalIndex = 2;
         var headLocalIndex = 3;
+        //The references to the filters must stay valid while the 12 bodies of the limbs are added.
+        collisionFilters.EnsureBodyCapacity(simulation.Bodies.HandlePool.HighestPossiblyClaimedId + 1 + 12);
         ref var hipsFilter = ref collisionFilters.Allocate(handles.Hips);
         ref var abdomenFilter = ref collisionFilters.Allocate(handles.Abdomen);
         ref var chestFilter = ref collisionFilters.Allocate(handles.Chest);
