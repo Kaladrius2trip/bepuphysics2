@@ -92,7 +92,7 @@ namespace BepuPhysics.Constraints
     /// For a rope that follows an arc, use the two ends of the arc as points and subtract the difference between the arc and the straight line from MaximumLength.
     /// When bends move, appear or disappear, apply a changed description; the accumulated impulses are kept. A winch changes MaximumLength, so start from the current description of the solver if there is one.</para>
     /// <para>A free body that is much lighter than the load it guides needs short substeps, because the rope pulls it back into line with the force of the whole load.
-    /// A load of 100 times its mass works with one substep at 60 Hz, and 1000 times with eight. Attach fixed pulleys to a kinematic body instead of using light bodies.</para>
+    /// With a single such ring, a load of 100 times its mass works with one substep at 60 Hz, and 1000 times with eight. Attach fixed pulleys to a kinematic body instead of using light bodies.</para>
     /// <para>Everything that cannot move, including static shapes, can share a single kinematic body. There is no friction in the points.</para>
     /// </remarks>
     public struct Rope
@@ -113,6 +113,7 @@ namespace BepuPhysics.Constraints
         public float WindingSpeed;
         /// <summary>
         /// Tension above which a winch stops pulling and only holds the rope. Without a limit, the stretch and the tension keep growing while the load is stuck, and are released at once when it comes free.
+        /// If the load hits something, the winch gives back a little of what it just took in, but it does not let a heavy load down.
         /// Does not matter for a rope of constant length or one that is let out.
         /// </summary>
         public float MaximumWindingForce;
@@ -183,6 +184,8 @@ namespace BepuPhysics.Constraints
             GetFirst(ref target.MinimumStartLength) = MinimumStartLength;
             GetFirst(ref target.MinimumEndLength) = MinimumEndLength;
             SpringSettingsWide.WriteFirst(SpringSettings, ref target.SpringSettings);
+            GetFirst(ref target.Winding) = 0;
+            GetFirst(ref target.ReversibleWinding) = 0;
             GetFirst(ref target.PendingWinding) = 0;
         }
 
@@ -328,6 +331,10 @@ namespace BepuPhysics.Constraints
         public Vector<float> MinimumStartLength;
         public Vector<float> MinimumEndLength;
         public SpringSettingsWide SpringSettings;
+        //Length that the winch takes in during the current substep. MaximumLength already contains it.
+        public Vector<float> Winding;
+        //Length that the winch took in and may give back. At most what a load needs that bounces off a stop: twice the stretch at the maximum force and the way at full speed within the time that the spring needs to react.
+        public Vector<float> ReversibleWinding;
         //1 from the warm start until the first iteration of the same substep, 0 otherwise.
         public Vector<float> PendingWinding;
     }
@@ -569,19 +576,23 @@ namespace BepuPhysics.Constraints
 
         /// <summary>
         /// Adds what one end of a part does to the length of the part if only the body at that end moves with the velocity that a unit impulse causes.
+        /// If the body at the other end can move too, it gives way, so the part does not hold anything back.
         /// </summary>
         /// <param name="direction">Direction from the other end.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void AddMotion(in Vector<int> pointBody, in Vector3Wide offset, in Vector3Wide direction, in Vector<float> inverseLength, in Vector<int> isInRow,
-            Span<RopeJacobian> responses, Span<RopeMotion> motions)
+        static void AddMotion(in Vector<int> pointBody, in Vector<int> otherBody, in Vector3Wide offset, in Vector3Wide direction, in Vector<float> inverseLength, in Vector<int> isInRow,
+            Span<RopeBody> bodies, Span<RopeJacobian> responses, Span<RopeMotion> motions)
         {
             var response = responses[0];
+            var otherInverseMass = bodies[0].Inertia.InverseMass;
             for (int i = 1; i < responses.Length; ++i)
             {
                 var isOnBody = Vector.Equals(pointBody, new Vector<int>(i));
                 response.Linear = Vector3Wide.ConditionalSelect(isOnBody, responses[i].Linear, response.Linear);
                 response.Angular = Vector3Wide.ConditionalSelect(isOnBody, responses[i].Angular, response.Angular);
+                otherInverseMass = Vector.ConditionalSelect(Vector.Equals(otherBody, new Vector<int>(i)), bodies[i].Inertia.InverseMass, otherInverseMass);
             }
+            var isHeld = isInRow & Vector.Equals(otherInverseMass, Vector<float>.Zero);
             //Points that move across the part make it longer, and points that move around their bodies accelerate towards them.
             Vector3Wide.CrossWithoutOverlap(response.Angular, offset, out var swing);
             Vector3Wide.CrossWithoutOverlap(response.Angular, swing, out var acceleration);
@@ -595,7 +606,7 @@ namespace BepuPhysics.Constraints
             for (int i = 0; i < motions.Length; ++i)
             {
                 ref var motion = ref motions[i];
-                var isOnBody = Vector.Equals(pointBody, new Vector<int>(i)) & isInRow;
+                var isOnBody = Vector.Equals(pointBody, new Vector<int>(i)) & isHeld;
                 motion.Curvature += Vector.ConditionalSelect(isOnBody, curvature, Vector<float>.Zero);
                 motion.FastestApproach = Vector.Max(motion.FastestApproach, Vector.ConditionalSelect(isOnBody, approach, Vector<float>.Zero));
             }
@@ -625,8 +636,8 @@ namespace BepuPhysics.Constraints
                 if (Vector.EqualsAll(isInRow, Vector<int>.Zero))
                     break;
                 ref var part = ref parts[i];
-                AddMotion(prestep.Points[i].Body, part.PreviousOffset, -part.Direction, part.InverseLength, isInRow, responses, motions);
-                AddMotion(prestep.Points[i + 1].Body, part.Offset, part.Direction, part.InverseLength, isInRow, responses, motions);
+                AddMotion(prestep.Points[i].Body, prestep.Points[i + 1].Body, part.PreviousOffset, -part.Direction, part.InverseLength, isInRow, bodies, responses, motions);
+                AddMotion(prestep.Points[i + 1].Body, prestep.Points[i].Body, part.Offset, part.Direction, part.InverseLength, isInRow, bodies, responses, motions);
             }
             var margin = new Vector<float>(1e-5f) * length;
             beforeStraight = -margin;
@@ -652,6 +663,22 @@ namespace BepuPhysics.Constraints
             var csi = effectiveMassCFMScale * Invert(inverseEffectiveMass) * (biasVelocity - velocity) - accumulatedImpulse * softnessImpulseScale;
             //Some rows cannot move anything, for example the jam rows of a rope without bends.
             return Vector.ConditionalSelect(CanMove(inverseEffectiveMass), csi, -accumulatedImpulse);
+        }
+
+        /// <summary>
+        /// Limits a winch so that a row does not exceed the given accumulated impulse, neither in this substep nor when the load has come to rest and only the spring is left.
+        /// </summary>
+        /// <param name="speed">Speed that the winch may have. Negative if the spring is already stretched too far.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void LimitWinding(in Vector<float> impulse, in Vector<float> error, in Vector<float> velocity, in Vector<float> inverseEffectiveMass, in Vector<float> angularFrequency, float inverseDt,
+            in Vector<float> positionErrorToVelocity, in Vector<float> effectiveMassCFMScale, in Vector<float> softnessImpulseScale, in Vector<float> accumulatedImpulse, ref Vector<float> speed)
+        {
+            InequalityHelpers.ComputeBiasVelocity(error, positionErrorToVelocity, inverseDt, out var biasVelocity);
+            var csi = impulse - accumulatedImpulse + accumulatedImpulse * softnessImpulseScale;
+            var speedAtImpulse = Vector.Max(Vector<float>.Zero, velocity - biasVelocity + csi * inverseEffectiveMass / effectiveMassCFMScale);
+            var windingAtImpulse = impulse * new Vector<float>(inverseDt) * inverseEffectiveMass / (angularFrequency * angularFrequency) - error;
+            speedAtImpulse = Vector.Min(speedAtImpulse, windingAtImpulse * new Vector<float>(inverseDt) + Vector.Max(velocity, Vector<float>.Zero));
+            speed = Vector.ConditionalSelect(CanMove(inverseEffectiveMass), Vector.Min(speed, speedAtImpulse), speed);
         }
 
         /// <summary>
@@ -700,6 +727,16 @@ namespace BepuPhysics.Constraints
             Vector<float> ropeRope = default, startStart = default, endEnd = default, ropeStart = default, ropeEnd = default, startEnd = default;
             Vector<float> ropeVelocity = default, startVelocity = default, endVelocity = default;
             Vector<float> ropeDriven = default, startDriven = default, endDriven = default;
+            //Bodies can always follow a common motion, for example of a crane that carries the whole rope. Only the rest of the driven velocity can stretch the rope.
+            Vector3Wide commonVelocity = default;
+            var drivenCount = Vector<float>.Zero;
+            for (int i = 0; i < bodies.Length; ++i)
+            {
+                var isDriven = Vector.Equals(bodies[i].Inertia.InverseMass, Vector<float>.Zero);
+                commonVelocity += Vector3Wide.ConditionalSelect(isDriven, bodies[i].Velocity.Linear, default);
+                drivenCount += Vector.ConditionalSelect(isDriven, Vector<float>.One, Vector<float>.Zero);
+            }
+            commonVelocity *= Vector<float>.One / Vector.Max(drivenCount, Vector<float>.One);
             for (int i = 0; i < bodies.Length; ++i)
             {
                 ref var body = ref bodies[i];
@@ -714,7 +751,7 @@ namespace BepuPhysics.Constraints
                 velocity.Linear = body.Velocity.Linear;
                 velocity.Angular = body.Velocity.Angular;
                 ref var inertia = ref body.Inertia.InverseInertiaTensor;
-                driven.Linear = Vector3Wide.ConditionalSelect(Vector.Equals(body.Inertia.InverseMass, Vector<float>.Zero), velocity.Linear, default);
+                driven.Linear = Vector3Wide.ConditionalSelect(Vector.Equals(body.Inertia.InverseMass, Vector<float>.Zero), velocity.Linear - commonVelocity, default);
                 driven.Angular = Vector3Wide.ConditionalSelect(Vector.Equals(inertia.XX + inertia.YY + inertia.ZZ, Vector<float>.Zero), velocity.Angular, default);
                 ropeRope += Dot(rope[i], jacobians.Rope);
                 ropeStart += Dot(rope[i], jacobians.StartJam);
@@ -733,25 +770,46 @@ namespace BepuPhysics.Constraints
             ComputePossibleShortening(lengths.Rope, ref prestep, ref parts, bodies, rope, RopeRow.Rope, out var beforeStraight, out var beforeStop);
             var reachableLength = lengths.Rope - beforeStraight;
 
-            //The rope may be stretched as far as its spring and damper need for the maximum force at the current speed.
-            var inverseFrequency = Vector<float>.One / prestep.SpringSettings.AngularFrequency;
-            var stretchAtMaximumForce = prestep.MaximumWindingForce * ropeRope * inverseFrequency * inverseFrequency +
-                ropeVelocity * (prestep.SpringSettings.TwiceDampingRatio * inverseFrequency + new Vector<float>(dt));
-            var largestWinding = Vector.Max(prestep.MaximumLength - lengths.Rope + stretchAtMaximumForce, Vector<float>.Zero);
-            var winding = Vector.Min(prestep.WindingSpeed * new Vector<float>(dt), largestWinding);
-            var woundLength = prestep.MaximumLength - winding * prestep.PendingWinding;
-            var shortestLength = Vector.Min(prestep.MaximumLength, Vector.Max(lengths.Shortest, reachableLength));
-            prestep.MaximumLength = Vector.Max(woundLength, shortestLength);
-            prestep.PendingWinding = Vector<float>.Zero;
+            SpringSettingsWide.ComputeSpringiness(prestep.SpringSettings, dt, out var positionErrorToVelocity, out var effectiveMassCFMScale, out var softnessImpulseScale);
+            //The rows pull at the speed of the winch, so the errors do not contain the winding of this substep.
+            var isPending = Vector.GreaterThan(prestep.PendingWinding, Vector<float>.Zero);
+            var previousMaximumLength = prestep.MaximumLength + Vector.ConditionalSelect(isPending, Vector<float>.Zero, prestep.Winding);
+            Unsafe.SkipInit(out RopeLengths errors);
+            errors.Rope = lengths.Rope - previousMaximumLength;
+            errors.StartJam = lengths.StartJam + prestep.MinimumStartLength - previousMaximumLength;
+            errors.EndJam = lengths.EndJam + prestep.MinimumEndLength - previousMaximumLength;
+            if (Vector.EqualsAny(isPending, Vector<int>.AllBitsSet))
+            {
+                //The winch may be as fast as possible without any row exceeding the maximum force together with what the others hold.
+                var maximumImpulse = prestep.MaximumWindingForce * new Vector<float>(dt);
+                var windingSpeed = prestep.WindingSpeed;
+                LimitWinding(maximumImpulse - accumulatedImpulses.StartJam - accumulatedImpulses.EndJam, errors.Rope, ropeVelocity, ropeRope, prestep.SpringSettings.AngularFrequency, inverseDt,
+                    positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.Rope, ref windingSpeed);
+                LimitWinding(maximumImpulse - accumulatedImpulses.Rope - accumulatedImpulses.EndJam, errors.StartJam, startVelocity, startStart, prestep.SpringSettings.AngularFrequency, inverseDt,
+                    positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.StartJam, ref windingSpeed);
+                LimitWinding(maximumImpulse - accumulatedImpulses.Rope - accumulatedImpulses.StartJam, errors.EndJam, endVelocity, endEnd, prestep.SpringSettings.AngularFrequency, inverseDt,
+                    positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.EndJam, ref windingSpeed);
+                //While the load moves, the winch keeps up with it. If the load stops or bounces, the winch gives back what is too much then, but it does not let a heavy load down.
+                windingSpeed = Vector.Max(windingSpeed, Vector.Min(prestep.WindingSpeed, -prestep.ReversibleWinding * new Vector<float>(inverseDt)));
+                var shortestLength = Vector.Min(prestep.MaximumLength, Vector.Max(lengths.Shortest, reachableLength));
+                var woundLength = Vector.Max(prestep.MaximumLength - windingSpeed * new Vector<float>(dt), shortestLength);
+                var winding = prestep.MaximumLength - woundLength;
+                var stretch = prestep.MaximumWindingForce * Vector.Max(ropeRope, Vector.Max(startStart, endEnd)) / (prestep.SpringSettings.AngularFrequency * prestep.SpringSettings.AngularFrequency);
+                var bounce = Vector.Max(Vector<float>.Zero, prestep.WindingSpeed) / prestep.SpringSettings.AngularFrequency;
+                var reversibleWinding = Vector.Min(Vector.Max(Vector<float>.Zero, prestep.ReversibleWinding + winding), new Vector<float>(2) * stretch + bounce);
+                prestep.ReversibleWinding = Vector.ConditionalSelect(isPending, reversibleWinding, prestep.ReversibleWinding);
+                prestep.Winding = Vector.ConditionalSelect(isPending, winding, prestep.Winding);
+                prestep.MaximumLength = Vector.ConditionalSelect(isPending, woundLength, prestep.MaximumLength);
+                prestep.PendingWinding = Vector<float>.Zero;
+            }
+            var windingVelocity = prestep.Winding * new Vector<float>(inverseDt);
 
             //Solve one row after the other, with the velocity changes that the previous ones caused.
-            SpringSettingsWide.ComputeSpringiness(prestep.SpringSettings, dt, out var positionErrorToVelocity, out var effectiveMassCFMScale, out var softnessImpulseScale);
             RopeAccumulatedImpulses change;
             //If the rope is too short for its path, the jam rows would pull a ring towards both ends at once. Then they only hold what they have.
-            var jamLength = Vector.Max(prestep.MaximumLength, reachableLength);
-            var error = lengths.StartJam + prestep.MinimumStartLength - prestep.MaximumLength;
-            error = Vector.Min(error, Vector.Max(Vector<float>.Zero, lengths.StartJam + prestep.MinimumStartLength - jamLength));
-            change.StartJam = ComputeImpulse(error, startVelocity, startStart, inverseDt, positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.StartJam);
+            var jamLength = Vector.Max(previousMaximumLength, reachableLength);
+            var error = Vector.Min(errors.StartJam, Vector.Max(Vector<float>.Zero, lengths.StartJam + prestep.MinimumStartLength - jamLength));
+            change.StartJam = ComputeImpulse(error, startVelocity - windingVelocity, startStart, inverseDt, positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.StartJam);
             if (Vector.GreaterThanAny(accumulatedImpulses.StartJam + change.StartJam, Vector<float>.Zero))
             {
                 ComputePossibleShortening(lengths.StartJam, ref prestep, ref parts, bodies, start, RopeRow.StartJam, out var beforeJamStraight, out var beforeJamStop);
@@ -759,10 +817,9 @@ namespace BepuPhysics.Constraints
             }
             InequalityHelpers.ClampPositive(ref accumulatedImpulses.StartJam, ref change.StartJam);
 
-            error = lengths.EndJam + prestep.MinimumEndLength - prestep.MaximumLength;
-            error = Vector.Min(error, Vector.Max(Vector<float>.Zero, lengths.EndJam + prestep.MinimumEndLength - jamLength));
+            error = Vector.Min(errors.EndJam, Vector.Max(Vector<float>.Zero, lengths.EndJam + prestep.MinimumEndLength - jamLength));
             endVelocity += startEnd * change.StartJam;
-            change.EndJam = ComputeImpulse(error, endVelocity, endEnd, inverseDt, positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.EndJam);
+            change.EndJam = ComputeImpulse(error, endVelocity - windingVelocity, endEnd, inverseDt, positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.EndJam);
             if (Vector.GreaterThanAny(accumulatedImpulses.EndJam + change.EndJam, Vector<float>.Zero))
             {
                 ComputePossibleShortening(lengths.EndJam, ref prestep, ref parts, bodies, end, RopeRow.EndJam, out var beforeJamStraight, out var beforeJamStop);
@@ -770,9 +827,8 @@ namespace BepuPhysics.Constraints
             }
             InequalityHelpers.ClampPositive(ref accumulatedImpulses.EndJam, ref change.EndJam);
 
-            error = lengths.Rope - prestep.MaximumLength;
             ropeVelocity += ropeStart * change.StartJam + ropeEnd * change.EndJam;
-            change.Rope = ComputeImpulse(error, ropeVelocity, ropeRope, inverseDt, positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.Rope);
+            change.Rope = ComputeImpulse(errors.Rope, ropeVelocity - windingVelocity, ropeRope, inverseDt, positionErrorToVelocity, effectiveMassCFMScale, softnessImpulseScale, accumulatedImpulses.Rope);
             change.Rope = LimitImpulse(change.Rope, ropeVelocity, ropeDriven, beforeStraight, beforeStop, ropeRope, inverseDt);
             InequalityHelpers.ClampPositive(ref accumulatedImpulses.Rope, ref change.Rope);
 

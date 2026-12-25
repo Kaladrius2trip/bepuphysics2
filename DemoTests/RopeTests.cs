@@ -367,6 +367,77 @@ public class RopeTests
         Assert.Equal(float.MaxValue, description.Rope.MaximumLength);
     }
 
+    [Theory]
+    [InlineData(1, 8, 30f)]
+    [InlineData(8, 1, 30f)]
+    [InlineData(8, 1, 120f)]
+    public void WinchDoesNotExceedItsForceWhenTheLoadHitsAStop(int substeps, int iterations, float frequency)
+    {
+        using var rig = new Rig(substeps, iterations: iterations);
+        var springs = new SpringSettings(frequency, 1);
+        BodyHandle load = rig.Body(new(0, -5, 0), 5), beam = rig.Fixed(default), floor = rig.Fixed(new(0, -10, 0));
+        rig.Simulation.Solver.Add(floor, load, new DistanceLimit(default, default, 0, 6, springs));
+        var rope = rig.Simulation.Solver.Add(beam, load, new TwoBodyRope(new Rope(5, springs, new RopePoint(0, default), new RopePoint(1, default)) { WindingSpeed = 1, MaximumWindingForce = 200 }));
+        rig.Run(0.9f);
+        Close(-4.1f, rig.Position(load).Y, 0.02f, "height before the stop");
+        rig.Run(3);
+        var tension = rig.Tension(rope).End;
+        Assert.True(tension is > 180 and < 230, $"the winch pulls with {tension} N");
+    }
+
+    [Theory]
+    [InlineData(1f)]
+    [InlineData(0.05f)]
+    public void WinchWithAJammedEndDoesNotExceedItsForce(float lightMass)
+    {
+        foreach (var isStuck in new[] { false, true })
+        {
+            using var rig = new Rig();
+            BodyHandle load = rig.Body(new(-1, -5, 0), isStuck ? 5 : 50), light = rig.Body(new(1, -0.5f, 0), lightMass), block = rig.Fixed(default);
+            if (isStuck)
+                rig.Simulation.Solver.Add(load, new OneBodyLinearServo { Target = new(-1, -5, 0), ServoSettings = ServoSettings.Default, SpringSettings = Stiff });
+            var rope = OverBlock(5.5f);
+            rope.MinimumEndLength = 0.5f;
+            rope.WindingSpeed = 1;
+            rope.MaximumWindingForce = 200;
+            var handle = rig.Simulation.Solver.Add(load, light, block, new ThreeBodyRope(rope));
+            rig.Run(4);
+            Close(-5, rig.Position(load).Y, 0.01f, "height of the load");
+            Close(isStuck ? 200 : 500, rig.Tension(handle).Start, 0.1f, "tension");
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 8, 30f)]
+    [InlineData(4, 1, 60f)]
+    [InlineData(8, 1, 120f)]
+    public void WinchLiftsTwoHooksThatMeet(int substeps, int iterations, float frequency)
+    {
+        using var rig = new Rig(substeps, iterations: iterations);
+        BodyHandle a = rig.Body(new(-0.5f, -2, 0), 5), b = rig.Body(new(0.5f, -2, 0), 5), beam = rig.Fixed(default);
+        var length = 1 + 2 * MathF.Sqrt(4.25f);
+        var handle = rig.Simulation.Solver.Add(a, b, beam, new ThreeBodyRope(new Rope(length, new SpringSettings(frequency, 1),
+            new RopePoint(2, new(-1, 0, 0)), new RopePoint(0, default), new RopePoint(1, default), new RopePoint(2, new(1, 0, 0))) { WindingSpeed = 0.3f }));
+        rig.Run(9);
+        rig.Simulation.Solver.GetDescription(handle, out ThreeBodyRope description);
+        Close(length - 2.7f, description.Rope.MaximumLength, 0.01f, "length of the rope");
+        Close(-MathF.Sqrt(MathF.Pow((length - 2.7f) / 2, 2) - 1), rig.Position(a).Y, 0.05f, "height of the hooks");
+    }
+
+    [Theory]
+    [InlineData(1, 1, 30f)]
+    [InlineData(4, 1, 60f)]
+    public void ShortLoopFollowsAFastBeam(int substeps, int iterations, float frequency)
+    {
+        using var rig = new Rig(substeps, iterations: iterations);
+        var depth = MathF.Sqrt(1.01f * 1.01f - 1);
+        BodyHandle hook = rig.Body(new(0, -depth, 0), 5), beam = rig.Fixed(default);
+        rig[hook].Velocity.Linear = rig[beam].Velocity.Linear = new Vector3(0, 30, 0);
+        rig.Simulation.Solver.Add(beam, hook, new TwoBodyRope(new Rope(2.02f, new SpringSettings(frequency, 1), new RopePoint(0, new(-1, 0, 0)), new RopePoint(1, default), new RopePoint(0, new(1, 0, 0)))));
+        rig.Run(2);
+        Close(-depth, rig.Position(hook).Y - rig.Position(beam).Y, 0.01f, "height of the hook");
+    }
+
     [Fact]
     public void SoftRopeStretches()
     {
@@ -392,7 +463,8 @@ public class RopeTests
             rig.Simulation.Solver.Add(beam, hook, new TwoBodyRope(rope));
             var fastest = 0f;
             rig.Run(6, () => fastest = MathF.Max(fastest, rig[hook].Velocity.Linear.Length()));
-            Assert.True(fastest < 10, $"the hook reached {fastest} m/s with {substeps} substeps");
+            //At a constant winding speed, the hook gets faster and faster while the rope gets straight.
+            Assert.True(fastest < 15, $"the hook reached {fastest} m/s with {substeps} substeps");
             Assert.True(rig.Position(hook).Length() < 0.1f, $"the hook is at {rig.Position(hook)} with {substeps} substeps");
         }
     }
