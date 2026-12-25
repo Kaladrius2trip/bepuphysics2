@@ -80,5 +80,38 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             BundleIndexing.GetBundleIndices(bestFaceIndex, out var faceBundleIndex, out var faceInnerIndex);
             Vector3Wide.ReadSlot(ref hull.BoundingPlanes[faceBundleIndex].Normal, faceInnerIndex, out slotFaceNormal);
         }
+
+        /// <summary>
+        /// Finds the lanes in which the shapes are close enough for contacts, but clipping against the representative face created none.
+        /// </summary>
+        /// <remarks>
+        /// One face can't always stand in for the hull around the closest point. On thin hulls, the planes of several faces pass close to that point and the shapes can miss the chosen face.
+        /// The closest point and the depth don't depend on the face, so they are a valid contact for these lanes.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector<int> GetLanesMissingContacts(in Vector<int> anyContactExists, in Vector<int> inactiveLanes, in Vector<float> depth, in Vector<float> depthThreshold)
+        {
+            return Vector.AndNot(Vector.GreaterThanOrEqual(depth, depthThreshold), Vector.BitwiseOr(anyContactExists, inactiveLanes));
+        }
+
+        /// <summary>
+        /// Adds a contact at the closest point to all lanes that should have contacts, but have none.
+        /// </summary>
+        public static void AddMissingContacts(in Vector3Wide localClosestPoint, in Vector<float> depth, in Vector<float> depthThreshold, in Vector<int> inactiveLanes,
+            in Matrix3x3Wide hullOrientation, in Vector3Wide offsetB, ref Convex4ContactManifoldWide manifold)
+        {
+            var anyContactExists = Vector.BitwiseOr(
+                Vector.BitwiseOr(manifold.Contact0Exists, manifold.Contact1Exists),
+                Vector.BitwiseOr(manifold.Contact2Exists, manifold.Contact3Exists));
+            var missing = GetLanesMissingContacts(anyContactExists, inactiveLanes, depth, depthThreshold);
+            if (Vector.EqualsAll(missing, Vector<int>.Zero))
+                return;
+            Matrix3x3Wide.TransformWithoutOverlap(localClosestPoint, hullOrientation, out var offsetA);
+            Vector3Wide.Add(offsetA, offsetB, out offsetA);
+            Vector3Wide.ConditionalSelect(missing, offsetA, manifold.OffsetA0, out manifold.OffsetA0);
+            manifold.Depth0 = Vector.ConditionalSelect(missing, depth, manifold.Depth0);
+            manifold.FeatureId0 = Vector.ConditionalSelect(missing, Vector<int>.Zero, manifold.FeatureId0);
+            manifold.Contact0Exists = Vector.BitwiseOr(manifold.Contact0Exists, missing);
+        }
     }
 }

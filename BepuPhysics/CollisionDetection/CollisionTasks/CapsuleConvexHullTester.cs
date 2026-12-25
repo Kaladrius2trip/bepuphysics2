@@ -176,6 +176,12 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             Vector3Wide.Add(manifold.OffsetA0, contactOffset0, out manifold.OffsetA0);
             Vector3Wide.Add(manifold.OffsetA1, contactOffset1, out manifold.OffsetA1);
 
+            var missingContacts = ConvexHullTestHelper.GetLanesMissingContacts(Vector.BitwiseOr(manifold.Contact0Exists, manifold.Contact1Exists), inactiveLanes, depth, depthThreshold);
+            Matrix3x3Wide.TransformWithoutOverlap(aToPointOnHullFace, hullOrientation, out var closestOffsetA);
+            Vector3Wide.ConditionalSelect(missingContacts, closestOffsetA, manifold.OffsetA0, out manifold.OffsetA0);
+            manifold.Depth0 = Vector.ConditionalSelect(missingContacts, depth, manifold.Depth0);
+            manifold.Contact0Exists = Vector.BitwiseOr(manifold.Contact0Exists, missingContacts);
+
         }
 
         public static void Test(ref CapsuleWide a, ref ConvexHullWide b, ref Vector<float> speculativeMargin, ref Vector3Wide offsetB, ref QuaternionWide orientationB, int pairCount, out Convex2ContactManifoldWide manifold)

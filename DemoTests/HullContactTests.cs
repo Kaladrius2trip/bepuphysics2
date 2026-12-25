@@ -91,6 +91,61 @@ public static class HullContactTests
         pool.Clear();
     }
 
+    struct ContactCountCallbacks : ICollisionCallbacks
+    {
+        public List<int> PairsWithoutContacts;
+        public bool AllowCollisionTesting(int pairId, int childA, int childB) => true;
+        public void OnChildPairCompleted(int pairId, int childA, int childB, ref ConvexContactManifold manifold) { }
+        public void OnPairCompleted<TManifold>(int pairId, ref TManifold manifold) where TManifold : unmanaged, IContactManifold<TManifold>
+        {
+            if (manifold.Count == 0)
+                PairsWithoutContacts.Add(pairId);
+        }
+    }
+
+    /// <summary>
+    /// The planes of several faces of a thin hull pass close to the closest point, so the other shape can miss the chosen face. There must be a contact anyway.
+    /// </summary>
+    [Theory]
+    [InlineData(0.01f, 1, 0.01f)]
+    [InlineData(0.003f, 1, 0.003f)]
+    [InlineData(1, 0.01f, 1)]
+    [InlineData(1, 0.001f, 1)]
+    public static void OverlappingThinHullsHaveContacts(float width, float height, float length)
+    {
+        var pool = new BufferPool();
+        var shapes = new Shapes(pool, 16);
+        var registry = DefaultTypes.CreateDefaultCollisionTaskRegistry();
+        var random = new Random(5);
+        var size = new Vector3(width, height, length);
+        var hulls = new List<TypedIndex>();
+        while (hulls.Count < 50)
+        {
+            var points = new Vector3[random.Next(6, 30)];
+            for (int i = 0; i < points.Length; ++i)
+                points[i] = new Vector3(Range(random, -1, 1), Range(random, -1, 1), Range(random, -1, 1)) * size;
+            if (ConvexHullHelper.CreateShape(points, pool, out _, out var hull))
+                hulls.Add(shapes.Add(hull));
+        }
+        var box = new Box(1, 1, 1);
+        var boxIndex = shapes.Add(box);
+        const int count = 20000;
+        var callbacks = new ContactCountCallbacks { PairsWithoutContacts = new List<int>() };
+        var batcher = new CollisionBatcher<ContactCountCallbacks>(pool, shapes, registry, Dt, callbacks);
+        Quaternion RandomOrientation() => Quaternion.Normalize(new Quaternion(Range(random, -1, 1), Range(random, -1, 1), Range(random, -1, 1), Range(random, 0.1f, 1)));
+        for (int i = 0; i < count; ++i)
+        {
+            //The center of the hull is in the box, so they always overlap.
+            var orientationB = RandomOrientation();
+            var hullToBox = Vector3.Transform(new Vector3(Range(random, -0.5f, 0.5f), Range(random, -0.5f, 0.5f), Range(random, -0.5f, 0.5f)), orientationB);
+            batcher.Add(hulls[random.Next(hulls.Count)], boxIndex, hullToBox, RandomOrientation(), orientationB, 0.01f, new PairContinuation(i));
+        }
+        batcher.Flush();
+        Assert.True(callbacks.PairsWithoutContacts.Count == 0, $"{callbacks.PairsWithoutContacts.Count} of {count} pairs have no contacts.");
+        shapes.Dispose();
+        pool.Clear();
+    }
+
     [Fact]
     public static void OverlappingHullsSeparate()
     {

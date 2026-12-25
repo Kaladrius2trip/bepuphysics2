@@ -404,6 +404,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             Vector3Wide.Add(manifold.OffsetA1, offset1, out manifold.OffsetA1);
             Vector3Wide.Add(manifold.OffsetA2, offset2, out manifold.OffsetA2);
             Vector3Wide.Add(manifold.OffsetA3, offset3, out manifold.OffsetA3);
+            ConvexHullTestHelper.AddMissingContacts(closestOnHull, depth, depthThreshold, inactiveLanes, hullOrientation, offsetB, ref manifold);
         }
 
         public static void Test(ref CylinderWide a, ref ConvexHullWide b, ref Vector<float> speculativeMargin, ref Vector3Wide offsetB, ref QuaternionWide orientationB, int pairCount, out Convex4ContactManifoldWide manifold)

@@ -355,6 +355,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                 ManifoldCandidateHelper.Reduce(candidates, candidateCount, slotBoxFaceNormal, 1f / Vector3.Dot(slotBoxFaceNormal, slotLocalNormal), slotBoxFaceCenter, hullFaceOrigin, hullFaceX, hullFaceY, epsilonScale[slotIndex], depthThreshold[slotIndex],
                    slotHullOrientation, slotOffsetB, slotIndex, ref manifold);
             }
+            ConvexHullTestHelper.AddMissingContacts(closestOnHull, depth, depthThreshold, inactiveLanes, hullOrientation, offsetB, ref manifold);
             //The reduction does not assign the normal. Fill it in.
             Matrix3x3Wide.TransformWithoutOverlap(localNormal, hullOrientation, out manifold.Normal);
         }
