@@ -49,7 +49,7 @@ public class RopeTests
 
         struct Collector : IForEach<float>
         {
-            public float Rope, StartJam, EndJam;
+            public float Rope, StartJam, EndJam, BothJam;
             int index;
             public void LoopBody(float impulse)
             {
@@ -57,7 +57,8 @@ public class RopeTests
                 {
                     case 0: Rope = impulse; break;
                     case 1: StartJam = impulse; break;
-                    default: EndJam = impulse; break;
+                    case 2: EndJam = impulse; break;
+                    default: BothJam = impulse; break;
                 }
             }
         }
@@ -436,6 +437,55 @@ public class RopeTests
         rig.Simulation.Solver.Add(beam, hook, new TwoBodyRope(new Rope(2.02f, new SpringSettings(frequency, 1), new RopePoint(0, new(-1, 0, 0)), new RopePoint(1, default), new RopePoint(0, new(1, 0, 0)))));
         rig.Run(2);
         Close(-depth, rig.Position(hook).Y - rig.Position(beam).Y, 0.01f, "height of the hook");
+    }
+
+    [Theory]
+    [InlineData(1, 8, 30f, 1f)]
+    [InlineData(1, 8, 30f, 0.1f)]
+    [InlineData(4, 1, 120f, 1f)]
+    [InlineData(8, 1, 120f, 0.1f)]
+    public void RopeWithTwoJammedEndsHoldsTheHook(int substeps, int iterations, float frequency, float endMass)
+    {
+        using var rig = new Rig(substeps, iterations: iterations);
+        var depth = MathF.Sqrt(9 - 1);
+        BodyHandle a = rig.Body(new(-1, -2, 0), endMass), hook = rig.Body(new(0, -depth, 0), 20), b = rig.Body(new(1, -2, 0), endMass), beam = rig.Fixed(default);
+        var rope = new Rope(10, new SpringSettings(frequency, 1), new RopePoint(0, default), new RopePoint(3, new(-1, 0, 0)), new RopePoint(1, default), new RopePoint(3, new(1, 0, 0)), new RopePoint(2, default));
+        rope.MinimumStartLength = 0.5f;
+        rope.MinimumEndLength = 1;
+        var handle = rig.Simulation.Solver.Add(a, hook, b, beam, new FourBodyRope(rope));
+        rig.Run(10);
+        //8.5 of 10 units are left between the two guides.
+        Close(-MathF.Sqrt(4.25f * 4.25f - 1), rig.Position(hook).Y, 0.01f, "height of the hook");
+        Assert.True(MathF.Abs(rig.Position(a).Length()) < 1.2f + 0.5f && rig.Position(b).Length() < 1.2f + 1, "an end is too far from its guide");
+        Assert.True(rig[hook].Velocity.Linear.Length() < 0.02f, $"the hook moves with {rig[hook].Velocity.Linear}");
+        //The guides hold the load, and the rope behind them only the ends.
+        var (start, end) = rig.Tension(handle);
+        Close(endMass * Gravity, start, 0.05f, "tension at the start");
+        Close(endMass * Gravity, end, 0.05f, "tension at the end");
+        //A weak winch holds the hook, and a strong one lifts it although both ends are jammed.
+        var height = rig.Position(hook).Y;
+        foreach (var force in new[] { 60, 300 })
+        {
+            rig.Simulation.Solver.GetDescription(handle, out FourBodyRope description);
+            description.Rope.WindingSpeed = 1;
+            description.Rope.MaximumWindingForce = force;
+            rig.Simulation.Solver.ApplyDescription(handle, description);
+            rig.Run(2);
+            var expected = force == 60 ? height : -MathF.Sqrt(3.25f * 3.25f - 1);
+            Close(expected, rig.Position(hook).Y, 0.03f, $"height of the hook with {force} N");
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 8, 30f)]
+    [InlineData(8, 1, 120f)]
+    public void LongFixedPartDoesNotWeakenTheRope(int substeps, int iterations, float frequency)
+    {
+        using var rig = new Rig(substeps, iterations: iterations);
+        BodyHandle load = rig.Body(new(0, -0.005f, 0), 5), beam = rig.Fixed(default);
+        rig.Simulation.Solver.Add(beam, load, new TwoBodyRope(new Rope(1000.005f, new SpringSettings(frequency, 1), new RopePoint(0, new(1000, 0, 0)), new RopePoint(0, default), new RopePoint(1, default))));
+        rig.Run(5);
+        Assert.InRange(rig.Position(load).Y, -0.007f, -0.004f);
     }
 
     [Fact]
