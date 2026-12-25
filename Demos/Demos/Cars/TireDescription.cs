@@ -16,7 +16,7 @@ public struct TireDescription
     /// </summary>
     public float Width;
     /// <summary>
-    /// Radius of the rim. Anything that reaches it meets a much stiffer spring.
+    /// Radius of the rim. Anything that reaches it is stopped, but not thrown back.
     /// </summary>
     public float RimRadius;
     /// <summary>
@@ -36,11 +36,11 @@ public struct TireDescription
     /// </summary>
     public float SidewallStiffness;
     /// <summary>
-    /// Force per unit of compression once something reaches the rim, no matter how small it is.
+    /// Stiffness of the rim in units of force per unit of compression, no matter how small the thing is that reaches it. The rim takes up the energy of an impact instead of returning it.
     /// </summary>
     public float RimStiffness;
     /// <summary>
-    /// Duration by which the tire's force looks ahead along the current velocity. Higher values take more energy out of a bounce.
+    /// Damping of the tire relative to its stiffness. Higher values take more energy out of a bounce.
     /// </summary>
     public float DampingTime;
     /// <summary>
