@@ -53,6 +53,9 @@ namespace BepuPhysics
             solver.Register<DifferentialMotor>();
             solver.Register<TireContact>();
             solver.Register<TireContactOneBody>();
+            solver.Register<TwoBodyRope>();
+            solver.Register<ThreeBodyRope>();
+            solver.Register<FourBodyRope>();
 
             solver.Register<Contact1OneBody>();
             solver.Register<Contact2OneBody>();
