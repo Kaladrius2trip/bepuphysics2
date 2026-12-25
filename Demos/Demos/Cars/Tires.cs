@@ -86,6 +86,10 @@ public sealed unsafe class Tires : IDisposable
     /// </summary>
     const float RimBending = 0.3f;
     /// <summary>
+    /// How many spare constraints a tire shares out among the moving things that it may touch within a timestep. Each of them gets at least one.
+    /// </summary>
+    const int MaximumDynamicSpares = 8;
+    /// <summary>
     /// Sine of the angle between an edge and the motion of the turning tread, from which the force on the edge starts to depend on its direction and from which it does so completely. Something parallel to the tread can't turn the wheel.
     /// </summary>
     const float SmallestEdgeSine = 0.2f, LargestEdgeSine = 0.5f;
@@ -1170,7 +1174,12 @@ public sealed unsafe class Tires : IDisposable
             AddTreadColumn(followed, followedRadial, followedAlong, followedArea);
 
         if (!ahead)
+        {
+            //Something narrow can be between all rays for now.
             report.IsInReach = cells.Count > 0 || hitDirections != default;
+            for (int i = 0; i < report.Count; ++i)
+                report.IsInReach |= report.Depths[i] + relativeVelocity.Length() * duration > 0;
+        }
         if (cells.Count > 0)
             CreatePatches(tire, report, new Target { Shapes = shapes, ShapeIndex = shapeIndex, Pose = otherPose, WheelCenter = center, Pool = pool }, relativeVelocity, stride, lanes, axis, otherPose.Position - center, otherPose.Orientation, cells, ahead);
     }
@@ -1739,13 +1748,20 @@ public sealed unsafe class Tires : IDisposable
     /// </summary>
     static int FindUnused(in Patch state, ReadOnlySpan<MeasuredPatch> measured)
     {
+        //If there are too few spares, the patches that press the hardest matter most.
+        var best = -1;
+        var highestForce = float.NegativeInfinity;
         for (int i = 0; i < measured.Length; ++i)
         {
             var other = measured[i].Other;
-            if (!measured[i].Used && (other.Packed == state.Other.Packed || (other.Mobility == CollidableMobility.Static && state.Other.Mobility == CollidableMobility.Static)))
-                return i;
+            var force = measured[i].Patch.Forces.X + measured[i].Patch.Stiffnesses.X * measured[i].Patch.Compression;
+            if (!measured[i].Used && force > highestForce && (other.Packed == state.Other.Packed || (other.Mobility == CollidableMobility.Static && state.Other.Mobility == CollidableMobility.Static)))
+            {
+                best = i;
+                highestForce = force;
+            }
         }
-        return -1;
+        return best;
     }
 
     /// <summary>
@@ -1899,7 +1915,15 @@ public sealed unsafe class Tires : IDisposable
         }
         if (!tire.MeasureSubsteps || solver.SubstepCount == 1)
             return;
-        int staticSpares = 0, lastStatic = 0;
+        int staticSpares = 0, lastStatic = 0, dynamicCount = 0;
+        for (int i = 0; i < tire.ReportCount; ++i)
+        {
+            var report = reports[tire.ReportStart + i];
+            if (report.IsInReach && report.Other.Mobility != CollidableMobility.Static)
+                ++dynamicCount;
+        }
+        //Every constraint of a wheel needs its own batch, so a pile of small things gets fewer spares each.
+        var dynamicSpares = Math.Clamp(MaximumDynamicSpares / Math.Max(1, dynamicCount), 1, MaximumPatchesPerPair);
         for (int i = 0; i < tire.ReportCount; ++i)
         {
             ref var report = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(reports)[tire.ReportStart + i];
@@ -1913,7 +1937,7 @@ public sealed unsafe class Tires : IDisposable
                 staticSpares = Math.Min(MaximumPatchesPerPair, staticSpares + MaximumPatchesPerPair - CountPatches(tire, report.Other));
                 continue;
             }
-            for (int j = CountPatches(tire, report.Other); j < MaximumPatchesPerPair; ++j)
+            for (int j = Math.Min(dynamicSpares, MaximumPatchesPerPair - CountPatches(tire, report.Other)); j > 0; --j)
                 AddSpare(tire, report);
         }
         //All statics share the same spares.

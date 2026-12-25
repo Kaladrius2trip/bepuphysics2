@@ -365,9 +365,9 @@ namespace BepuPhysics.Constraints
         /// </summary>
         const float RimRecovery = 10;
         /// <summary>
-        /// How much stiffer the rim is once it can't bend any further.
+        /// Stiffness of the rim once it can't bend any further, relative to its stiffness before. A much stiffer rim would throw heavy vehicles back if the solver has only one iteration.
         /// </summary>
-        const float SolidRimStiffness = 6;
+        const float SolidRimStiffness = 2;
 
         /// <summary>
         /// Computes the row of the normal force. A round tire looks the same after any turn about its axle, so spin can't compress it, and pressure can't change the spin.
@@ -541,7 +541,12 @@ namespace BepuPhysics.Constraints
             var rimGain = dt * patch.RimStiffness * lookahead;
             var recoveryTime = dt + new Vector<float>(RimRecovery) * patch.DampingTime;
             normalImpulse = Vector.Max(normalImpulse, Stop(patch.Compression - patch.RimCompression, rimGain, recoveryTime, velocityWithoutImpulse, response, dt));
-            normalImpulse = Vector.Max(normalImpulse, Stop(patch.Compression - patch.SolidCompression, rimGain * new Vector<float>(SolidRimStiffness), recoveryTime, velocityWithoutImpulse, response, dt));
+            //Behind that, the rim is a damped spring, because a pure stop would slowly sink in under a heavy load. It must not throw the wheel back either.
+            var insideSolid = patch.Compression - patch.SolidCompression;
+            var solidImpulse = Stop(insideSolid, rimGain * new Vector<float>(SolidRimStiffness), lookahead, velocityWithoutImpulse, response, dt);
+            var impulseOfSlowExit = (insideSolid / recoveryTime - velocityWithoutImpulse) / response;
+            solidImpulse = Vector.ConditionalSelect(Vector.GreaterThan(insideSolid, zero), Vector.Min(solidImpulse, impulseOfSlowExit), solidImpulse);
+            normalImpulse = Vector.Max(normalImpulse, solidImpulse);
             normalImpulse = Vector.Max(zero, normalImpulse);
             normal.Apply(normalImpulse - impulses.Normal, inertiaA, inertiaB, ref wsvA, ref wsvB);
             impulses.Normal = normalImpulse;
