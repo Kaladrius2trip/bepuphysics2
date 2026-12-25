@@ -266,6 +266,8 @@ public struct Tank
         var leftMotors = new QuickList<ConstraintHandle>(description.WheelCountPerTread, pool);
         var rightMotors = new QuickList<ConstraintHandle>(description.WheelCountPerTread, pool);
         Tank tank;
+        //The references to the filters below must stay valid while bodies are added.
+        properties.EnsureBodyCapacity(simulation.Bodies.HandlePool.HighestPossiblyClaimedId + 1 + 3 + description.WheelCountPerTread * 2);
         ref var bodyFilter = ref CreatePart(simulation, description.Body, pose, properties, out tank.Body);
         ref var turretFilter = ref CreatePart(simulation, description.Turret, pose, properties, out tank.Turret);
         ref var barrelFilter = ref CreatePart(simulation, description.Barrel, pose, properties, out tank.Barrel);

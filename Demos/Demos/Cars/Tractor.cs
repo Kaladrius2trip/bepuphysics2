@@ -82,6 +82,8 @@ public struct Tractor
     public static Tractor Create(Simulation simulation, BufferPool pool, CollidableProperty<CarBodyProperties> properties, in RigidPose pose, float scale = 1, float massScale = 1)
     {
         Tractor tractor = default;
+        //The reference to the properties of the body must stay valid while the wheels are added.
+        properties.EnsureBodyCapacity(simulation.Bodies.HandlePool.HighestPossiblyClaimedId + 1 + 5);
         tractor.Scale = scale;
         tractor.TorqueScale = massScale * scale * scale;
         var differentialOffset = Tractor.differentialOffset * scale;
