@@ -16,7 +16,7 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             var pointToCapCenter = capCenter - point;
             var t = Vector3.Dot(pointToCapCenter, cylinderOrientation.Y) * inverseLocalNormalDotAY;
             var projectionOffsetB = localNormal * t;
-            var projectedPoint = point - projectionOffsetB;
+            var projectedPoint = point + projectionOffsetB;
             var capCenterToProjectedPoint = projectedPoint - capCenter;
             projected = new Vector2(
                 Vector3.Dot(capCenterToProjectedPoint, cylinderOrientation.X),
