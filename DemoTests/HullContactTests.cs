@@ -258,6 +258,66 @@ public static class HullContactTests
         pool.Clear();
     }
 
+    /// <summary>
+    /// The normal of a contact with the cap of a tilted cylinder is not parallel to the cylinder's axis, so projecting the hull onto the cap also moves it sideways. The deepest contact must match the overlap of the shapes.
+    /// </summary>
+    [Fact]
+    public static void ContactsWithTiltedCylinderCapsMatchTheOverlap()
+    {
+        const float radius = 0.5f, halfLength = 0.5f;
+        var pool = new BufferPool();
+        var shapes = new Shapes(pool, 16);
+        var registry = DefaultTypes.CreateDefaultCollisionTaskRegistry();
+        var random = new Random(5);
+        var hulls = new List<TypedIndex>();
+        while (hulls.Count < 50)
+        {
+            var points = new Vector3[random.Next(6, 30)];
+            for (int i = 0; i < points.Length; ++i)
+                points[i] = new Vector3(Range(random, -1, 1), Range(random, -0.5f, 0.5f), Range(random, -1, 1));
+            if (ConvexHullHelper.CreateShape(points, pool, out _, out var hull))
+                hulls.Add(shapes.Add(hull));
+        }
+        var cylinderIndex = shapes.Add(new Cylinder(radius, halfLength * 2));
+        const int count = 20000;
+        var pairs = new (int Hull, Vector3 HullToCylinder, Quaternion HullOrientation, Quaternion CylinderOrientation)[count];
+        var callbacks = new DeepestContactCallbacks { Deepest = new (float, Vector3, Vector3)[count] };
+        var batcher = new CollisionBatcher<DeepestContactCallbacks>(pool, shapes, registry, Dt, callbacks);
+        for (int i = 0; i < count; ++i)
+        {
+            //Every second cylinder is upside down, so that both caps are tested.
+            var tiltDirection = Range(random, 0, MathF.Tau);
+            var tiltAxis = new Vector3(MathF.Cos(tiltDirection), 0, MathF.Sin(tiltDirection));
+            pairs[i] = (random.Next(hulls.Count), new Vector3(Range(random, -1, 1), Range(random, 0.7f, 1.1f), Range(random, -1, 1)),
+                Quaternion.CreateFromAxisAngle(Vector3.UnitY, Range(random, 0, MathF.Tau)), Quaternion.CreateFromAxisAngle(tiltAxis, Range(random, 0.1f, 0.7f) + (i % 2 == 0 ? 0 : MathF.PI)));
+            batcher.Add(hulls[pairs[i].Hull], cylinderIndex, pairs[i].HullToCylinder, pairs[i].HullOrientation, pairs[i].CylinderOrientation, 0.01f, new PairContinuation(i));
+        }
+        batcher.Flush();
+        int tested = 0, tooDeep = 0, tooShallow = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            var (depth, normal, _) = callbacks.Deepest[i];
+            if (depth == float.MinValue)
+                continue;
+            var normalDotAxis = Vector3.Dot(normal, Vector3.Transform(Vector3.UnitY, pairs[i].CylinderOrientation));
+            //The side of the cylinder is used instead of the cap at steeper angles.
+            if (MathF.Abs(normalDotAxis) < 0.71f)
+                continue;
+            ++tested;
+            var cylinderExtent = halfLength * MathF.Abs(normalDotAxis) + radius * MathF.Sqrt(MathF.Max(0, 1 - normalDotAxis * normalDotAxis));
+            ref var hull = ref shapes.GetShape<ConvexHull>(hulls[pairs[i].Hull].Index);
+            var overlap = cylinderExtent + Vector3.Dot(pairs[i].HullToCylinder, normal) + FindExtent(hull, pairs[i].HullOrientation, -normal);
+            if (depth > overlap + 1e-2f)
+                ++tooDeep;
+            else if (!(depth >= overlap - 1e-2f))
+                ++tooShallow;
+        }
+        Assert.True(tested > count / 10, $"Only {tested} of {count} pairs have contacts with the cap.");
+        Assert.True(tooDeep == 0 && tooShallow == 0, $"{tooDeep} of {tested} pairs have contacts that are deeper than the overlap, {tooShallow} have only contacts that are too shallow.");
+        shapes.Dispose();
+        pool.Clear();
+    }
+
     [Fact]
     public static void OverlappingHullsSeparate()
     {
