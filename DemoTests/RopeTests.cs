@@ -244,6 +244,190 @@ public class RopeTests
         Close(-0.75f, rig.Position(load).Y, 0.01f, "height of the load");
     }
 
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.5f)]
+    public void WinchStopsAtTheBlock(float minimumLength)
+    {
+        //The 2 units across the block cannot be wound up.
+        using var rig = new Rig(iterations: 3);
+        BodyHandle a = rig.Body(new(-1, -2, 0), 5), b = rig.Body(new(1, -2, 0), 5), block = rig.Fixed(default);
+        var rope = OverBlock(4);
+        rope.WindingSpeed = 1;
+        rope.MinimumStartLength = rope.MinimumEndLength = minimumLength;
+        var handle = rig.Simulation.Solver.Add(a, b, block, new ThreeBodyRope(rope));
+        var fastest = 0f;
+        rig.Run(8, () => fastest = MathF.Max(fastest, MathF.Max(rig[a].Velocity.Linear.Length(), rig[b].Velocity.Linear.Length())));
+        rig.Simulation.Solver.GetDescription(handle, out ThreeBodyRope description);
+        Close(2 + 2 * minimumLength, description.Rope.MaximumLength, 1e-5f, "shortest length");
+        Assert.True(fastest < 0.6f, $"a load reached {fastest} m/s");
+        Close(-minimumLength, rig.Position(a).Y, 0.01f, "height of A");
+        Close(-minimumLength, rig.Position(b).Y, 0.01f, "height of B");
+    }
+
+    [Fact]
+    public void WinchWithLimitedForceDoesNotWindUpWhileTheLoadIsStuck()
+    {
+        using var rig = new Rig();
+        BodyHandle load = rig.Body(new(0, -5, 0), 5), beam = rig.Fixed(default);
+        var hold = rig.Simulation.Solver.Add(load, new OneBodyLinearServo { Target = new(0, -5, 0), ServoSettings = ServoSettings.Default, SpringSettings = Stiff });
+        var rope = rig.Simulation.Solver.Add(beam, load, new TwoBodyRope(new Rope(5, Stiff, new RopePoint(0, default), new RopePoint(1, default)) { WindingSpeed = 1, MaximumWindingForce = 200 }));
+        rig.Run(2);
+        var tension = rig.Tension(rope).End;
+        Close(200, tension, 0.02f, "pull of the winch");
+        rig.Simulation.Solver.Remove(hold);
+        var fastest = 0f;
+        rig.Run(2, () => fastest = MathF.Max(fastest, rig[load].Velocity.Linear.Length()));
+        Close(1, fastest, 0.1f, "highest speed after the release");
+        //The winch needs a moment to get the load up to speed.
+        Close(-3, rig.Position(load).Y, 0.03f, "height of the load");
+    }
+
+    [Fact]
+    public void WinchCannotLiftWhatIsTooHeavy()
+    {
+        using var rig = new Rig();
+        BodyHandle load = rig.Body(new(0, -5, 0), 50), beam = rig.Fixed(default);
+        rig.Simulation.Solver.Add(beam, load, new TwoBodyRope(new Rope(5, Stiff, new RopePoint(0, default), new RopePoint(1, default)) { WindingSpeed = 1, MaximumWindingForce = 400 }));
+        rig.Run(3);
+        Close(-5, rig.Position(load).Y, 0.01f, "height of the load");
+    }
+
+    [Theory]
+    [InlineData(1, 8, 30f)]
+    [InlineData(8, 1, 120f)]
+    [InlineData(4, 2, 5f)]
+    public void WinchUsesAllOfItsForce(int substeps, int iterations, float frequency)
+    {
+        //5 N are left for accelerating 5 kg.
+        using var rig = new Rig(substeps, iterations: iterations);
+        BodyHandle load = rig.Body(new(0, -8, 0), 5), beam = rig.Fixed(default);
+        rig.Simulation.Solver.Add(beam, load, new TwoBodyRope(new Rope(8, new SpringSettings(frequency, 1), new RopePoint(0, default), new RopePoint(1, default)) { WindingSpeed = 5, MaximumWindingForce = 55 }));
+        rig.Run(3);
+        //The spring is so stiff that rounding errors of the length are worth about 1 N.
+        Close(3, rig[load].Velocity.Linear.Y, 0.15f, "speed after three seconds");
+    }
+
+    [Theory]
+    [InlineData(1, 8, 30f, 100f)]
+    [InlineData(1, 8, 30f, 1000f)]
+    [InlineData(4, 8, 120f, 300f)]
+    [InlineData(8, 1, 120f, 1000f)]
+    public void WinchHoistsThroughALightGuidedRing(int substeps, int iterations, float frequency, float loadMass)
+    {
+        using var rig = new Rig(substeps, iterations: iterations);
+        BodyHandle beam = rig.Fixed(default), ring = rig.Body(new(0.3f, -3, 0), 1), load = rig.Body(new(0.3f, -10, 0), loadMass);
+        var springs = new SpringSettings(frequency, 1);
+        rig.Simulation.Solver.Add(beam, ring, new BallSocket { LocalOffsetA = new(0.3f, -3, 0), SpringSettings = springs });
+        var length = MathF.Sqrt(9.09f) + 7;
+        rig.Simulation.Solver.Add(beam, ring, load, new ThreeBodyRope(new Rope(length, springs, new RopePoint(0, default), new RopePoint(1, default), new RopePoint(2, default)) { WindingSpeed = 1 }));
+        rig.Run(3);
+        Close(-7, rig.Position(load).Y, 0.02f, "height of the load");
+    }
+
+    [Theory]
+    [InlineData(1, 1, 30f)]
+    [InlineData(4, 1, 120f)]
+    public void ShortRopeFollowsAFastBody(int substeps, int iterations, float frequency)
+    {
+        using var rig = new Rig(substeps, 0, iterations);
+        BodyHandle tractor = rig.Fixed(default), load = rig.Body(new(-0.05f, 0, 0), 5);
+        rig[tractor].Velocity.Linear = new Vector3(10, 0, 0);
+        rig.Simulation.Solver.Add(tractor, load, new TwoBodyRope(new Rope(0.05f, new SpringSettings(frequency, 1), new RopePoint(0, default), new RopePoint(1, default))));
+        rig.Run(3);
+        var length = (rig.Position(tractor) - rig.Position(load)).Length();
+        Assert.True(length < 0.052f, $"the rope is {length} long");
+    }
+
+    [Theory]
+    [InlineData(1, 8, 30f, 10f, 0.02f)]
+    [InlineData(1, 8, 30f, 30f, 0.1f)]
+    [InlineData(4, 2, 60f, 30f, 0.1f)]
+    public void LoadUnderARingWithAnOffsetIsHeld(int substeps, int iterations, float frequency, float loadMass, float inertia)
+    {
+        using var rig = new Rig(substeps, iterations: iterations);
+        BodyHandle beam = rig.Fixed(default), load = rig.Body(new(0, -2, 0), loadMass);
+        var ring = rig.Simulation.Bodies.Add(BodyDescription.CreateDynamic(new Vector3(0.2f, -1, 0), ShaftRig.Inertia(inertia, 1), default, -1));
+        rig.Simulation.Solver.Add(beam, ring, load, new ThreeBodyRope(new Rope(2, new SpringSettings(frequency, 1), new RopePoint(0, default), new RopePoint(1, new(-0.2f, 0, 0)), new RopePoint(2, default))));
+        rig.Run(5);
+        float sum = 0, count = 0;
+        rig.Run(5, () => { sum += rig.Position(load).Y; ++count; });
+        Close(-2, sum / count, 0.02f, "average height of the load");
+    }
+
+    [Fact]
+    public void RopeOfAnyLengthIsHarmless()
+    {
+        using var rig = new Rig();
+        BodyHandle load = rig.Body(new(0, -1, 0), 5), beam = rig.Fixed(default);
+        var rope = rig.Simulation.Solver.Add(beam, load, new TwoBodyRope(new Rope(float.MaxValue, Stiff, new RopePoint(0, default), new RopePoint(1, default))));
+        rig.Run(0.5f);
+        Close(-Gravity * 0.5f, rig[load].Velocity.Linear.Y, 1e-3f, "free fall");
+        rig.Simulation.Solver.GetDescription(rope, out TwoBodyRope description);
+        Assert.Equal(float.MaxValue, description.Rope.MaximumLength);
+    }
+
+    [Fact]
+    public void SoftRopeStretches()
+    {
+        using var rig = new Rig();
+        BodyHandle load = rig.Body(new(0, -1, 0), 5), beam = rig.Fixed(default);
+        rig.Simulation.Solver.Add(beam, load, new TwoBodyRope(new Rope(1, new SpringSettings(2, 1), new RopePoint(0, default), new RopePoint(1, default))));
+        rig.Run(5);
+        var angularFrequency = 2 * MathF.PI * 2;
+        Close(-1 - Gravity / (angularFrequency * angularFrequency), rig.Position(load).Y, 0.002f, "height of the load");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void WinchPullsTheHookStraight(int iterations)
+    {
+        //The rope gets shorter than the distance between the points on the beam.
+        foreach (var substeps in new[] { 1, 2, 8 })
+        {
+            using var rig = new Rig(substeps, iterations: iterations);
+            BodyHandle hook = rig.Body(new(0, -3, 0), 50), beam = rig.Fixed(default);
+            var rope = new Rope(2 * MathF.Sqrt(10), Stiff, new RopePoint(0, new(-1, 0, 0)), new RopePoint(1, default), new RopePoint(0, new(1, 0, 0))) { WindingSpeed = 1.5f };
+            rig.Simulation.Solver.Add(beam, hook, new TwoBodyRope(rope));
+            var fastest = 0f;
+            rig.Run(6, () => fastest = MathF.Max(fastest, rig[hook].Velocity.Linear.Length()));
+            Assert.True(fastest < 10, $"the hook reached {fastest} m/s with {substeps} substeps");
+            Assert.True(rig.Position(hook).Length() < 0.1f, $"the hook is at {rig.Position(hook)} with {substeps} substeps");
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public void RingBetweenSeparatingAnchorsStaysCalm(int substeps)
+    {
+        using var rig = new Rig(substeps);
+        BodyHandle ring = rig.Body(new(0, -1, 0), 5), left = rig.Fixed(new(-1, 0, 0)), right = rig.Fixed(new(1, 0, 0));
+        rig[left].Velocity.Linear = new Vector3(-0.25f, 0, 0);
+        rig[right].Velocity.Linear = new Vector3(0.25f, 0, 0);
+        rig.Simulation.Solver.Add(left, ring, right, new ThreeBodyRope(new Rope(2 * MathF.Sqrt(2), Stiff, new RopePoint(0, default), new RopePoint(1, default), new RopePoint(2, default))));
+        var fastest = 0f;
+        rig.Run(5, () => fastest = MathF.Max(fastest, rig[ring].Velocity.Linear.Length()));
+        Assert.True(fastest < 10, $"the ring reached {fastest} m/s");
+        Assert.True(rig.Position(ring).Length() < 0.1f, $"the ring is at {rig.Position(ring)}");
+    }
+
+    [Theory]
+    [InlineData(2f)]
+    [InlineData(1.999f)]
+    [InlineData(1.9f)]
+    [InlineData(1f)]
+    public void RopeThatIsTooShortDoesNotThrowTheRing(float length)
+    {
+        using var rig = new Rig();
+        BodyHandle ring = rig.Body(new(0.3f, -0.05f, 0.02f), 5), beam = rig.Fixed(default);
+        rig.Simulation.Solver.Add(beam, ring, new TwoBodyRope(new Rope(length, Stiff, new RopePoint(0, new(-1, 0, 0)), new RopePoint(1, new(0, 0.2f, 0.1f)), new RopePoint(0, new(1, 0, 0)))));
+        var fastest = 0f;
+        rig.Run(5, () => fastest = MathF.Max(fastest, rig[ring].Velocity.Linear.Length()));
+        Assert.True(fastest < 25, $"the ring reached {fastest} m/s");
+    }
+
     [Fact]
     public void SlackRopeDoesNothing()
     {
