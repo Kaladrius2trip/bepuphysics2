@@ -59,11 +59,16 @@ public static class HullContactTests
 
     /// <summary>
     /// The top faces of shapes at the same height are perpendicular to a horizontal contact normal, so contacts can't be projected along the normal onto them.
+    /// With a tiny tilt they are almost perpendicular, and projecting onto them would give depths far beyond the size of the shapes.
     /// </summary>
     [Theory]
-    [InlineData(4)]
-    [InlineData(6)]
-    public static void OverlappingHullsHaveFiniteContacts(int sides)
+    [InlineData(4, 0)]
+    [InlineData(6, 0)]
+    [InlineData(4, 1e-9f)]
+    [InlineData(6, 1e-9f)]
+    [InlineData(4, 1e-6f)]
+    [InlineData(6, 1e-6f)]
+    public static void OverlappingHullsHaveFiniteContacts(int sides, float tilt)
     {
         var pool = new BufferPool();
         var shapes = new Shapes(pool, 16);
@@ -78,7 +83,7 @@ public static class HullContactTests
         {
             //The hulls overlap in all orientations.
             var offset = new Vector3(Range(random, -0.55f, 0.55f), 0, Range(random, -0.55f, 0.55f));
-            batcher.Add(hull, hull, offset, RandomYaw(), RandomYaw(), 0.01f, new PairContinuation(i));
+            batcher.Add(hull, hull, offset, Quaternion.Normalize(RandomYaw() * new Quaternion(tilt / 2, 0, 0, 1)), RandomYaw(), 0.01f, new PairContinuation(i));
         }
         batcher.Flush();
         Assert.True(callbacks.InvalidPairs.Count == 0, $"{callbacks.InvalidPairs.Count} of {count} pairs have invalid contacts.");

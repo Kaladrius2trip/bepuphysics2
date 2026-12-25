@@ -2,11 +2,31 @@
 using BepuUtilities;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace BepuPhysics.CollisionDetection.CollisionTasks
 {
     public static class ConvexHullTestHelper
     {
+        /// <summary>
+        /// Gets the distance from a point on the hull to the planes of faces, measured along the contact normal. That's how callers project contacts onto the chosen face.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector<float> GetDistanceAlongNormal(in Vector<float> planeError, in Vector<float> faceDot, in Vector<float> planeEpsilon)
+        {
+            var error = Vector.Abs(planeError);
+            //Errors below the epsilon are noise. Raising them to the epsilon makes the best aligned face win among all faces that touch the point.
+            //It also keeps a face that is nearly perpendicular to the contact normal from winning just because its error happens to be zero,
+            //for example the top face of two hulls that stand next to each other at the same height.
+            //The minimum keeps a division by a tiny dot product from overflowing into the range of the faces below.
+            var distance = Vector.Min(Vector.Max(error, planeEpsilon) / faceDot, new Vector<float>(float.MaxValue * 0.25f));
+            //Contacts can't be projected onto faces that are perpendicular to the contact normal or face away from it, so they are worse than all others.
+            //The dummy data beyond the actual face count has an error of float.MaxValue and must stay worse still:
+            //extremely thin hulls can lack faces, so it's possible that no face looks along the contact normal.
+            var unusable = Vector.Max(error, new Vector<float>(float.MaxValue * 0.5f));
+            return Vector.ConditionalSelect(Vector.GreaterThan(faceDot, Vector<float>.Zero), distance, unusable);
+        }
+
         //[MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void PickRepresentativeFace(ref ConvexHull hull, int slotIndex, ref Vector3Wide localNormal, in Vector3Wide closestOnHull, in Vector<int> slotOffsetIndices,
             ref Vector<float> boundingPlaneEpsilon, out Vector3 slotFaceNormal, out Vector3 slotLocalNormal, out int bestFaceIndex)
@@ -15,27 +35,15 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
             //The representative face is chosen based on:
             //1) the closest hull point is on the face's plane and 
             //2) of all faces touching the hull point, the face's normal is most aligned with the contact normal.
+            //Both are covered by the distance from the closest hull point to the face's plane along the contact normal: the face with the smallest one is chosen.
             Vector3Wide.ReadSlot(ref localNormal, slotIndex, out slotLocalNormal);
             Vector3Wide.Broadcast(slotLocalNormal, out var slotLocalNormalBundle);
             ref var boundingPlaneBundle = ref hull.BoundingPlanes[0];
-            var slotBoundingPlaneEpsilon = boundingPlaneEpsilon[slotIndex];
-            var slotBoundingPlaneEpsilonBundle = new Vector<float>(slotBoundingPlaneEpsilon);
-            var negatedSlotBoundingPlaneEpsilonBundle = -slotBoundingPlaneEpsilonBundle;
+            var slotBoundingPlaneEpsilonBundle = new Vector<float>(boundingPlaneEpsilon[slotIndex]);
             Vector3Wide.Rebroadcast(closestOnHull, slotIndex, out var slotClosestOnHull);
             Vector3Wide.Dot(boundingPlaneBundle.Normal, slotLocalNormalBundle, out var bestFaceDotBundle);
             Vector3Wide.Dot(boundingPlaneBundle.Normal, slotClosestOnHull, out var closestOnHullDot);
-            //Note that we primarily search to minimize plane error. Even if it doesn't have great normal alignment, we must terminate with some valid result.
-            //(It's numerically possible, though rare, for the bounding plane epsilon to fail to match any face, so we use the minimal error in that case.)
-            //Faces that are nearly perpendicular to the contact normal or face away from it are treated as if they were infinitely far away.
-            //Callers project contacts along the normal onto the face, so they divide by the dot product of both normals.
-            //The closest point can lie on such a face's plane, for example on the top face of two hulls that stand next to each other at the same height.
-            var minimumFaceDot = new Vector<float>(1e-2f);
-            //The dummy data beyond the actual face count has an error of float.MaxValue. It must stay worse than every actual face:
-            //extremely thin hulls can lack faces, so it's possible that no face is eligible.
-            var ineligibleError = new Vector<float>(float.MaxValue * 0.5f);
-            var bestPlaneErrorBundle = Vector.Abs(closestOnHullDot - boundingPlaneBundle.Offset);
-            bestPlaneErrorBundle = Vector.ConditionalSelect(
-                Vector.GreaterThan(bestFaceDotBundle, minimumFaceDot), bestPlaneErrorBundle, Vector.Max(bestPlaneErrorBundle, ineligibleError));
+            var bestDistanceBundle = GetDistanceAlongNormal(closestOnHullDot - boundingPlaneBundle.Offset, bestFaceDotBundle, slotBoundingPlaneEpsilonBundle);
             var bestIndices = slotOffsetIndices;
             for (int i = 1; i < hull.BoundingPlanes.Length; ++i)
             {
@@ -45,34 +53,26 @@ namespace BepuPhysics.CollisionDetection.CollisionTasks
                 boundingPlaneBundle = ref hull.BoundingPlanes[i];
                 Vector3Wide.Dot(boundingPlaneBundle.Normal, slotLocalNormalBundle, out var dot);
                 Vector3Wide.Dot(boundingPlaneBundle.Normal, slotClosestOnHull, out closestOnHullDot);
-                var candidateError = Vector.Abs(closestOnHullDot - boundingPlaneBundle.Offset);
-                candidateError = Vector.ConditionalSelect(
-                    Vector.GreaterThan(dot, minimumFaceDot), candidateError, Vector.Max(candidateError, ineligibleError));
-                var errorImprovement = bestPlaneErrorBundle - candidateError;
+                var distance = GetDistanceAlongNormal(closestOnHullDot - boundingPlaneBundle.Offset, dot, slotBoundingPlaneEpsilonBundle);
+                //Equal distances only matter if no face looks along the contact normal. Even then, we must terminate with some valid result.
                 var useCandidate = Vector.BitwiseOr(
-                    //If the plane error improvement is significant, use it.
-                    Vector.GreaterThanOrEqual(errorImprovement, slotBoundingPlaneEpsilonBundle), 
-                    //If the plane error improvement is small, then only use the candidate if it has a better aligned normal.
-                    Vector.BitwiseAnd(
-                        Vector.GreaterThan(errorImprovement, negatedSlotBoundingPlaneEpsilonBundle), 
-                        Vector.GreaterThan(dot, bestFaceDotBundle)));
+                    Vector.LessThan(distance, bestDistanceBundle),
+                    Vector.BitwiseAnd(Vector.Equals(distance, bestDistanceBundle), Vector.GreaterThan(dot, bestFaceDotBundle)));
                 bestFaceDotBundle = Vector.ConditionalSelect(useCandidate, dot, bestFaceDotBundle);
-                bestPlaneErrorBundle = Vector.ConditionalSelect(useCandidate, candidateError, bestPlaneErrorBundle);
+                bestDistanceBundle = Vector.ConditionalSelect(useCandidate, distance, bestDistanceBundle);
                 bestIndices = Vector.ConditionalSelect(useCandidate, slotIndices, bestIndices);
             }
             var bestFaceDot = bestFaceDotBundle[0];
-            var bestPlaneError = bestPlaneErrorBundle[0];
+            var bestDistance = bestDistanceBundle[0];
             bestFaceIndex = bestIndices[0];
-            var negatedSlotBoundingPlaneEpsilon = -slotBoundingPlaneEpsilon;
             for (int i = 1; i < Vector<float>.Count; ++i)
             {
                 var dot = bestFaceDotBundle[i];
-                var error = bestPlaneErrorBundle[i];
-                var improvement = bestPlaneError - error;
-                if (improvement >= slotBoundingPlaneEpsilon || (improvement >= negatedSlotBoundingPlaneEpsilon && dot > bestFaceDot))
+                var distance = bestDistanceBundle[i];
+                if (distance < bestDistance || (distance == bestDistance && dot > bestFaceDot))
                 {
                     bestFaceDot = dot;
-                    bestPlaneError = error;
+                    bestDistance = distance;
                     bestFaceIndex = bestIndices[i];
                 }
             }
