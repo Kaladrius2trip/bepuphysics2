@@ -42,6 +42,8 @@ namespace BepuPhysics.CollisionDetection
                             rayHitHandler.OnRayHit(*ray, ref *maximumT, t, normal, 0);
                         }
                     }
+                    //All remaining rays are done, and there can be more of them than fit into a bundle.
+                    break;
                 }
                 else
                 {
